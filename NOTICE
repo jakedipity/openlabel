@@ -1,0 +1,27 @@
+OpenLabel
+=========
+
+OpenLabel is licensed under the GNU Affero General Public License v3.0 or later
+(AGPL-3.0-or-later). See LICENSE.
+
+This product reuses and depends on third-party components under their own terms:
+
+- nelko-p21-rs (protocol crate)
+  Source: https://github.com/julienvincent/nelko-p21-rs (crates/protocol)
+  License: MIT (c) Julien Vincent
+  Vendored under crates/protocol with a small local modification (configurable label
+  gap). See crates/protocol/VENDORED.md and crates/protocol/LICENCE.
+
+- nelko-p21-graphics (graphics crate)
+  Source: https://github.com/julienvincent/nelko-p21-rs
+  License: MIT
+  Reused unchanged as a pinned git dependency (see the workspace Cargo.toml).
+
+- resvg / usvg / tiny-skia (SVG rasterization stack, via nelko-p21-graphics)
+  License: MPL-2.0
+
+- Fira Code (bundled TTF faces in app/assets/fonts/)
+  Source: https://github.com/tonsky/FiraCode
+  License: SIL Open Font License 1.1 (see app/assets/fonts/OFL.txt)
+
+Full dependency license texts are available from their respective upstream projects.

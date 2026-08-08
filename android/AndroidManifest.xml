@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Manifest overlay for the OpenLabel Android PoC.
+
+  The Dioxus CLI generates the base Android project and its manifest. Merge these
+  permission entries into the generated AndroidManifest.xml (and ensure the app's
+  Activity calls OpenLabelBridge.init(this) in onCreate). This file documents the
+  required additions; it is the source of truth for the permission set.
+
+  minSdk 31 (Android 12): only the modern Bluetooth permission model is used. The
+  legacy BLUETOOTH / BLUETOOTH_ADMIN permissions are intentionally absent.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="co.dipity.openlabel">
+
+    <!-- Connect to and communicate with the already-paired printer. -->
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <!-- Declared for completeness; the PoC pairs in Android Settings and does not
+         discover in-app, but some OEMs gate bondedDevices access behind SCAN. -->
+    <uses-permission android:name="android.permission.BLUETOOTH_SCAN"
+        android:usesPermissionFlags="neverForLocation" />
+
+    <uses-feature android:name="android.hardware.bluetooth" android:required="true" />
+
+    <!--
+      No <application> body here: the app element (icons, theme, the Dioxus/tao
+      Activity) comes from the generated manifest. Add the two <uses-permission>
+      entries above into that manifest's root, and wire OpenLabelBridge.init(this)
+      into the generated Activity's onCreate.
+    -->
+</manifest>

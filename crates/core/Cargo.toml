@@ -1,0 +1,30 @@
+[package]
+name = "openlabel-core"
+version = "0.1.0"
+edition = "2021"
+description = "UI-agnostic core for OpenLabel: SVG rendering + Bluetooth-bridged printing for label printers"
+license = "AGPL-3.0-or-later"
+
+[lib]
+name = "openlabel_core"
+
+[lints]
+workspace = true
+
+[dependencies]
+nelko-p21-rs = { path = "../protocol" }
+nelko-p21-graphics = { workspace = true }
+thiserror = "2.0"
+png = "0.17"
+
+[dev-dependencies]
+# Decodes the preview PNG in render integration tests to assert layout/centering.
+png = "0.17"
+
+# JNI bridge to the Kotlin OpenLabelBridge shim. Android-only so a host
+# `cargo build`/`cargo test` of the core (render + transport logic) needs no
+# Android toolchain.
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+ndk-context = "0.1"
+log = "0.4"

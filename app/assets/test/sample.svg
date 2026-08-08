@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="284" height="96" viewBox="0 0 284 96">
+  <rect x="0" y="0" width="284" height="96" fill="white"/>
+  <rect x="3" y="3" width="278" height="90" fill="none" stroke="black" stroke-width="3"/>
+  <text x="142" y="46" font-family="Fira Code" font-weight="700" font-size="30"
+        text-anchor="middle" fill="black">OPENLABEL</text>
+  <text x="142" y="76" font-family="Fira Code" font-size="16"
+        text-anchor="middle" fill="black">sample &#183; 14x40mm</text>
+</svg>

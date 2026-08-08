@@ -1,0 +1,12 @@
+[package]
+name = "nelko-p21-rs"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+thiserror = "2.0"
+
+# Upstream code is vendored as-is (see VENDORED.md); it isn't linted to the
+# workspace's stricter standard.
+[lints.clippy]
+all = "allow"

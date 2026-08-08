@@ -1,0 +1,37 @@
+[workspace]
+members = [
+  "crates/protocol",
+  "crates/core",
+]
+# The Dioxus Android app is built with the Dioxus CLI (`dx`) against the Android
+# NDK toolchain, not with a host `cargo build`. Excluding it keeps a plain
+# `cargo build`/`cargo test` at the workspace root buildable on the host for the
+# pure-Rust core.
+exclude = ["app"]
+resolver = "3"
+
+# The protocol crate (nelko-p21-rs) is vendored under crates/protocol (see its
+# VENDORED.md) so we can add a configurable label gap. The graphics crate is reused
+# unchanged from upstream as a git dependency pinned to the same commit.
+[workspace.dependencies]
+nelko-p21-graphics = { git = "https://github.com/julienvincent/nelko-p21-rs", rev = "49a619169620287f90195fa85d036af39dc2ae73" }
+
+[workspace.lints.clippy]
+all = "warn"
+cargo = "warn"
+complexity = "warn"
+correctness = "warn"
+pedantic = "warn"
+perf = "warn"
+style = "warn"
+suspicious = "warn"
+cargo_common_metadata = { level = "allow", priority = 127 }
+collapsible_if = { level = "allow", priority = 127 }
+multiple_crate_versions = { level = "allow", priority = 127 }
+needless_continue = { level = "allow", priority = 127 }
+str_to_string = { level = "deny", priority = 127 }
+uninlined-format-args = { level = "allow", priority = 127 }
+
+[workspace.lints.rust]
+let_underscore_drop = { level = "deny", priority = 127 }
+non_ascii_idents = { level = "deny", priority = 127 }

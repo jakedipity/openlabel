@@ -1,0 +1,12 @@
+/target
+/app/target
+
+# Dioxus / cargo-mobile2 generated Android project + build output
+/app/gen
+/app/dist
+/app/jniLibs
+/app/.dioxus
+*.apk
+
+# OS / editor
+.DS_Store
