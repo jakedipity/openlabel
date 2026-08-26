@@ -15,8 +15,8 @@
 # (R8 can't see the native call sites), and it is signed with the debug key so it stays
 # sideloadable (real release signing isn't set up yet).
 #
-# Requires: dx (dioxus-cli 0.6.x), cargo-ndk, Android NDK + SDK, JDK 17, and the env
-# vars JAVA_HOME / ANDROID_HOME / ANDROID_NDK_HOME set (see CONTRIBUTING.md).
+# Requires: dx (dioxus-cli 0.7.x), Android NDK + SDK, JDK 17, and the env vars
+# JAVA_HOME / ANDROID_HOME / ANDROID_NDK_HOME set (see CONTRIBUTING.md).
 set -euo pipefail
 
 PROFILE=debug
@@ -81,49 +81,83 @@ MAIN="$GEN/app/src/main"
 GRADLE="$GEN/app/build.gradle.kts"
 [ -d "$MAIN" ] || { echo "generated project not found at $MAIN" >&2; exit 1; }
 
-# 2. Add the OpenLabelBridge Kotlin shim.
+# 2. Add the OpenLabelBridge Kotlin shim (clearing any copy from a previous run so a
+#    stale duplicate can't clash with the current class).
 DEST="$MAIN/kotlin/co/dipity/openlabel"
+rm -rf "$MAIN/kotlin/co"
 mkdir -p "$DEST"
 cp "$ROOT/android/app/src/main/kotlin/co/dipity/openlabel/OpenLabelBridge.kt" "$DEST/"
 
 # 3. Merge the Bluetooth permissions (idempotent).
 MANIFEST="$MAIN/AndroidManifest.xml"
 if ! grep -q BLUETOOTH_CONNECT "$MANIFEST"; then
-  perl -0pi -e 's{(<uses-permission android:name="android.permission.INTERNET" />)}{$1\n    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />\n    <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation" />}' "$MANIFEST"
+  awk '
+    { print }
+    /permission\.INTERNET/ {
+      print "    <uses-permission android:name=\"android.permission.BLUETOOTH_CONNECT\" />"
+      print "    <uses-permission android:name=\"android.permission.BLUETOOTH_SCAN\" android:usesPermissionFlags=\"neverForLocation\" />"
+    }
+  ' "$MANIFEST" > "$MANIFEST.tmp" && mv "$MANIFEST.tmp" "$MANIFEST"
 fi
+
+# 3b. Drop android:extractNativeLibs (AGP recommends controlling native-lib packaging from
+#     the build file, not the manifest). Its absence selects the modern uncompressed,
+#     page-aligned packaging, which also suits 16 KB page-size devices.
+sed 's/ android:extractNativeLibs="[^"]*"//' "$MANIFEST" > "$MANIFEST.tmp" && mv "$MANIFEST.tmp" "$MANIFEST"
 
 # 4. Call OpenLabelBridge.init(this) from the Activity's onCreate (idempotent).
 ACT="$MAIN/kotlin/dev/dioxus/main/MainActivity.kt"
 if ! grep -q "OpenLabelBridge.init" "$ACT"; then
-  perl -0pi -e 's{class MainActivity : WryActivity\(\)\s*$}{class MainActivity : WryActivity() {\n    override fun onCreate(savedInstanceState: android.os.Bundle?) {\n        super.onCreate(savedInstanceState)\n        co.dipity.openlabel.OpenLabelBridge.init(this)\n    }\n}}' "$ACT"
+  awk '
+    /^class MainActivity : WryActivity\(\)/ {
+      print "class MainActivity : WryActivity() {"
+      print "    override fun onCreate(savedInstanceState: android.os.Bundle?) {"
+      print "        super.onCreate(savedInstanceState)"
+      print "        co.dipity.openlabel.OpenLabelBridge.init(this)"
+      print "    }"
+      print "}"
+      next
+    }
+    { print }
+  ' "$ACT" > "$ACT.tmp" && mv "$ACT.tmp" "$ACT"
 fi
 
-# 4b. dx's generated WryActivity returns PackageInfo.versionName (now @Nullable in the
-#     android-36 SDK) from a non-null String function. Null-coalesce it (idempotent).
-WRY="$MAIN/kotlin/dev/dioxus/main/WryActivity.kt"
-perl -pi -e 's{return info\.versionName\s*$}{return info.versionName ?: ""\n}' "$WRY"
+# 5. Raise the SDK levels from dx's defaults (min 24, compile/target 34): minSdk 31
+#    (confines Bluetooth to the modern CONNECT/SCAN permission model) and compile/targetSdk
+#    36 (Android 16, the latest installable platform — avoids the "built for an older
+#    version of Android" install warning on recent devices). The app id already comes out
+#    correct from Dioxus.toml's bundle identifier.
+sed -e 's/minSdk = [0-9][0-9]*/minSdk = 31/' \
+    -e 's/compileSdk = [0-9][0-9]*/compileSdk = 36/' \
+    -e 's/targetSdk = [0-9][0-9]*/targetSdk = 36/' \
+    "$GRADLE" > "$GRADLE.tmp" && mv "$GRADLE.tmp" "$GRADLE"
 
-# 5. Align application id + SDK with the pinned decisions: co.dipity.openlabel,
-#    minSdk 31 (confines Bluetooth to the modern CONNECT/SCAN permission model), and
-#    compile/targetSdk 36 (dx defaults to 33, which trips the "built for an older
-#    version of Android" install warning on recent devices; 36 = Android 16, the
-#    latest installable platform).
-perl -pi -e 's{namespace\s*=\s*"co\.dipity\.Openlabel"}{namespace = "co.dipity.openlabel"}; s{applicationId = "co\.dipity\.Openlabel"}{applicationId = "co.dipity.openlabel"}; s{minSdk = \d+}{minSdk = 31}; s{compileSdk = \d+}{compileSdk = 36}; s{targetSdk = \d+}{targetSdk = 36}' "$GRADLE"
-
-# dx pins AGP 8.7.0, which was tested only up to compileSdk 35 and otherwise fails the
-# build on compileSdk 36. This flag downgrades that to a warning (compiling against a
-# newer android.jar is safe; the check is a guardrail, not a technical limit).
+# Let the build compile against android.jar 36 even if the bundled AGP was validated for
+# an older compileSdk (compiling against a newer platform is safe; the check is a guardrail).
 PROPS="$GEN/gradle.properties"
 if [ -f "$PROPS" ] && ! grep -q "suppressUnsupportedCompileSdk" "$PROPS"; then
   printf '\nandroid.suppressUnsupportedCompileSdk=36\n' >> "$PROPS"
 fi
-perl -pi -e 's{co\.dipity\.Openlabel\.BuildConfig}{co.dipity.openlabel.BuildConfig}' "$ACT"
+
+# Drop dx's deprecated global BuildConfig default — the module build.gradle already sets
+# buildFeatures.buildConfig = true, so this only produces an AGP deprecation warning.
+if [ -f "$PROPS" ]; then
+  sed '/android\.defaults\.buildfeatures\.buildconfig/d' "$PROPS" > "$PROPS.tmp" && mv "$PROPS.tmp" "$PROPS"
+fi
 
 # 6. Release-only: sign with the debug key (so it installs) and keep the JNI-facing
 #    bridge through R8 minification (R8 cannot see calls that come from native code).
 if [[ "$PROFILE" == release ]]; then
   if ! grep -q 'signingConfigs.getByName("debug")' "$GRADLE"; then
-    perl -0pi -e 's{(getByName\("release"\)\s*\{\s*\n)(\s*)(isMinifyEnabled)}{${1}${2}signingConfig = signingConfigs.getByName("debug")\n${2}${3}}' "$GRADLE"
+    awk '
+      /getByName\("release"\)/ { inrelease = 1 }
+      inrelease && !inserted && /isMinifyEnabled/ {
+        match($0, /^[ \t]*/)
+        print substr($0, 1, RLENGTH) "signingConfig = signingConfigs.getByName(\"debug\")"
+        inserted = 1
+      }
+      { print }
+    ' "$GRADLE" > "$GRADLE.tmp" && mv "$GRADLE.tmp" "$GRADLE"
   fi
   cat > "$GEN/app/openlabel-keep.pro" <<'EOF'
 # The bridge's static methods are called from Rust over JNI, and nativeOnSvgPicked is

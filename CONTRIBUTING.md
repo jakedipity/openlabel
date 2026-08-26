@@ -15,10 +15,10 @@ cargo test
 ```
 
 Android builds also need **JDK 17**, an **Android SDK** (NDK + a platform and
-build-tools), `cargo-ndk`, and the **Dioxus CLI** (`dx`, matching the app's 0.6.x):
+build-tools), and the **Dioxus CLI** (`dx`, matching the app's 0.7.x):
 
 ```bash
-cargo install cargo-ndk dioxus-cli@0.6.3 --locked
+cargo install dioxus-cli --version "^0.7" --locked
 sdkmanager --licenses
 sdkmanager "ndk;27.2.12479018" "platforms;android-36" "build-tools;36.0.0"
 ```

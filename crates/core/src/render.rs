@@ -10,8 +10,9 @@ use crate::Result;
 pub struct RenderedLabel {
     /// The [`nelko_p21_rs::pixels::BITMAP_LEN`]-byte packed payload for `print_bitmap`.
     pub bitmap: Vec<u8>,
-    /// A grayscale PNG of the label in its natural landscape orientation
-    /// (`LABEL_HEIGHT_DOTS` x `LABEL_WIDTH_DOTS` = 284 x 96), for on-screen preview.
+    /// A PNG of the label in the printer's portrait frame
+    /// (`LABEL_WIDTH_DOTS` x `LABEL_HEIGHT_DOTS` = 96 x 284), for on-screen preview. It is
+    /// the same 1-bit black/white result that prints, so the preview matches the output.
     pub preview_png: Vec<u8>,
 }
 
@@ -33,33 +34,26 @@ pub fn render_svg(svg: &str, font_dir: Option<&Path>) -> Result<RenderedLabel> {
 
     // Portrait grayscale, row-major LABEL_WIDTH_DOTS x LABEL_HEIGHT_DOTS.
     let pixels = render(svg, &options)?;
-    let bitmap = pack_bitmap(&pixels);
 
-    let landscape = rotate_counterclockwise(&pixels, LABEL_WIDTH_DOTS, LABEL_HEIGHT_DOTS);
+    // Reduce to the printer's 1-bit output (black/white at the same 127 threshold
+    // `pack_bitmap` uses) and preview from that, so the on-screen label matches the crisp
+    // thresholded print rather than showing soft anti-aliased grays.
+    let mono: Vec<u8> = pixels
+        .iter()
+        .map(|&value| if value > 127 { 255 } else { 0 })
+        .collect();
+    let bitmap = pack_bitmap(&mono);
+
     // The label dimensions are fixed small constants; saturating keeps the cast total
     // without a panic path (the saturation branch is unreachable for the P21 target).
-    let width = u32::try_from(LABEL_HEIGHT_DOTS).unwrap_or(u32::MAX);
-    let height = u32::try_from(LABEL_WIDTH_DOTS).unwrap_or(u32::MAX);
-    let preview_png = encode_grayscale_png(&landscape, width, height)?;
+    let width = u32::try_from(LABEL_WIDTH_DOTS).unwrap_or(u32::MAX);
+    let height = u32::try_from(LABEL_HEIGHT_DOTS).unwrap_or(u32::MAX);
+    let preview_png = encode_grayscale_png(&mono, width, height)?;
 
     Ok(RenderedLabel {
         bitmap,
         preview_png,
     })
-}
-
-/// Rotates a `width` x `height` row-major grayscale buffer 90° counter-clockwise,
-/// producing the natural landscape orientation for preview.
-fn rotate_counterclockwise(pixels: &[u8], width: usize, height: usize) -> Vec<u8> {
-    let mut output = vec![255_u8; pixels.len()];
-    for y in 0..height {
-        for x in 0..width {
-            let dst_x = y;
-            let dst_y = width - 1 - x;
-            output[dst_y * height + dst_x] = pixels[y * width + x];
-        }
-    }
-    output
 }
 
 fn encode_grayscale_png(data: &[u8], width: u32, height: u32) -> Result<Vec<u8>> {
@@ -81,11 +75,11 @@ mod tests {
 
     fn sample_svg() -> String {
         format!(
-            r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}"><rect width="100%" height="100%" fill="white"/><rect x="2" y="2" width="{bw}" height="{bh}" fill="none" stroke="black" stroke-width="2"/><text x="142" y="55" font-size="28" text-anchor="middle">OPENLABEL</text></svg>"#,
-            w = LABEL_HEIGHT_DOTS,
-            h = LABEL_WIDTH_DOTS,
-            bw = LABEL_HEIGHT_DOTS - 4,
-            bh = LABEL_WIDTH_DOTS - 4,
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}"><rect width="100%" height="100%" fill="white"/><rect x="2" y="2" width="{bw}" height="{bh}" fill="none" stroke="black" stroke-width="2"/><text x="48" y="146" font-size="18" text-anchor="middle">LABEL</text></svg>"#,
+            w = LABEL_WIDTH_DOTS,
+            h = LABEL_HEIGHT_DOTS,
+            bw = LABEL_WIDTH_DOTS - 4,
+            bh = LABEL_HEIGHT_DOTS - 4,
         )
     }
 
@@ -101,15 +95,6 @@ mod tests {
         assert_eq!(&label.preview_png[..8], b"\x89PNG\r\n\x1a\n");
         // The border + text must leave some black bits in the packed payload.
         assert!(label.bitmap.iter().any(|byte| *byte != 0xff));
-    }
-
-    #[test]
-    fn rotate_counterclockwise_matches_reference() {
-        let pixels = vec![1, 2, 3, 4, 5, 6];
-        assert_eq!(
-            rotate_counterclockwise(&pixels, 2, 3),
-            vec![2, 4, 6, 1, 3, 5]
-        );
     }
 
     #[test]

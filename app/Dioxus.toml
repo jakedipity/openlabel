@@ -4,16 +4,3 @@ name = "openlabel"
 [bundle]
 identifier = "co.dipity.openlabel"
 publisher = "OpenLabel"
-
-# The Android package id / application id. Keep it printer-neutral (the P21 is the
-# first supported device, not the product identity).
-[bundle.android]
-package = "co.dipity.openlabel"
-min_sdk_version = 31
-target_sdk_version = 34
-compile_sdk_version = 34
-
-# Runtime-requested Bluetooth permissions. minSdk 31 confines these to the modern
-# BLUETOOTH_CONNECT / BLUETOOTH_SCAN model (no legacy BLUETOOTH / BLUETOOTH_ADMIN).
-# The manifest overlay in ../android/AndroidManifest.xml is the source of truth for
-# the full permission set and the OpenLabelBridge wiring.

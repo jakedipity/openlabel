@@ -28,9 +28,15 @@ pub trait BtTransport {
 ///
 /// The protocol reads one byte at a time; this buffers each `BtTransport::read` chunk
 /// so those single-byte reads don't each cross the FFI boundary.
+///
+/// Writes are buffered until [`Write::flush`], which is what makes a command reach the
+/// printer as one transport write. A command assembled from several `write` calls (a
+/// payload followed by its `\r\n` terminator) would otherwise arrive as separate RFCOMM
+/// frames, and the printer answers only a whole command.
 pub struct BridgeTransport<T> {
     inner: T,
     buffer: VecDeque<u8>,
+    pending: Vec<u8>,
     read_chunk: usize,
 }
 
@@ -39,6 +45,7 @@ impl<T: BtTransport> BridgeTransport<T> {
         Self {
             inner,
             buffer: VecDeque::new(),
+            pending: Vec::new(),
             read_chunk: 256,
         }
     }
@@ -63,12 +70,16 @@ impl<T: BtTransport> Read for BridgeTransport<T> {
 
 impl<T: BtTransport> Write for BridgeTransport<T> {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
-        self.inner.write(data).map_err(io::Error::other)?;
+        self.pending.extend_from_slice(data);
         Ok(data.len())
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        Ok(())
+        if self.pending.is_empty() {
+            return Ok(());
+        }
+        let payload = std::mem::take(&mut self.pending);
+        self.inner.write(&payload).map_err(io::Error::other)
     }
 }
 
@@ -84,6 +95,8 @@ mod tests {
     struct MockTransport {
         response: RefCell<VecDeque<u8>>,
         written: RefCell<Vec<u8>>,
+        /// Each `write` payload kept separate, so a test can assert how a command was framed.
+        writes: RefCell<Vec<Vec<u8>>>,
         read_chunk: usize,
         fail_write: bool,
     }
@@ -93,6 +106,7 @@ mod tests {
             Self {
                 response: RefCell::new(response.into()),
                 written: RefCell::new(Vec::new()),
+                writes: RefCell::new(Vec::new()),
                 read_chunk: usize::MAX,
                 fail_write: false,
             }
@@ -116,6 +130,7 @@ mod tests {
                 return Err(crate::Error::Transport("socket write failed".to_owned()));
             }
             self.written.borrow_mut().extend_from_slice(bytes);
+            self.writes.borrow_mut().push(bytes.to_vec());
             Ok(())
         }
 
@@ -169,7 +184,34 @@ mod tests {
     #[test]
     fn write_error_surfaces_as_io_error() {
         let mut bridge = BridgeTransport::new(MockTransport::failing_write());
-        let error = bridge.write(b"data").unwrap_err();
+        bridge.write_all(b"data").unwrap();
+        let error = bridge.flush().unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::Other);
+    }
+
+    #[test]
+    fn a_command_and_its_terminator_reach_the_transport_as_one_write() {
+        // The protocol writes a command and its `\r\n` terminator separately. The printer
+        // answers a whole command, so both must leave as a single transport payload.
+        let mut bridge = BridgeTransport::new(MockTransport::new(Vec::new()));
+        bridge.write_all(b"\x1b!o").unwrap();
+        bridge.write_all(b"\r\n").unwrap();
+        assert!(
+            bridge.inner.writes.borrow().is_empty(),
+            "nothing may leave before the flush"
+        );
+
+        bridge.flush().unwrap();
+        assert_eq!(*bridge.inner.writes.borrow(), vec![b"\x1b!o\r\n".to_vec()]);
+    }
+
+    #[test]
+    fn flushing_without_pending_bytes_writes_nothing() {
+        let mut bridge = BridgeTransport::new(MockTransport::new(Vec::new()));
+        bridge.flush().unwrap();
+        bridge.write_all(b"cmd").unwrap();
+        bridge.flush().unwrap();
+        bridge.flush().unwrap();
+        assert_eq!(*bridge.inner.writes.borrow(), vec![b"cmd".to_vec()]);
     }
 }

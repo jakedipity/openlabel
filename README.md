@@ -3,30 +3,30 @@
 > Your label printer, minus the garbage app.
 
 OpenLabel is a clean, local, no-account app for Bluetooth label printers. No accounts,
-no ads, no cloud, no telemetry — it pairs over Bluetooth, renders your label on the
-device, and prints.
+no ads, no cloud, no telemetry — it renders your label on the device and prints over
+Bluetooth.
 
 It's designed to be printer-neutral, but today it supports one device: the
 **Nelko P21**.
 
 ## Status
 
-Works end-to-end on a Nelko P21: pair over Bluetooth (in-app or through Android
-Settings), load an `.svg`, preview it, and print. It's early — the label size is
-fixed to the printer's built-in geometry, and richer features (text/QR entry,
-templates, variable label sizes, settings) aren't built yet. See
-[Limitations](#limitations).
+Runs on Android and works end-to-end with the Nelko P21. It's early and under active
+development; see [Limitations](#limitations).
 
 ## How it's built
 
 ```
-Dioxus UI (Rust)          pick .svg · device picker · Print · preview
+Dioxus UI (Rust)          the on-device app
         │ calls
-openlabel-core (Rust)     renders an SVG to the printer's bitmap (graphics crate),
+openlabel-core (Rust)     renders a label to the printer's bitmap (graphics crate),
         │                 prints and reads status over Bluetooth (protocol crate)
         │ JNI
 OpenLabelBridge (Kotlin)  wraps the Android Bluetooth + file-picker APIs
 ```
+
+The UI builds a label-sized SVG that `openlabel-core` renders to both the on-screen
+preview and the print payload.
 
 - The printer protocol and SVG rendering come from
   [nelko-p21-rs](https://github.com/julienvincent/nelko-p21-rs) (MIT © Julien Vincent).
@@ -36,19 +36,13 @@ OpenLabelBridge (Kotlin)  wraps the Android Bluetooth + file-picker APIs
 - The rest is new: `openlabel-core` (rendering + the Bluetooth transport bridge),
   the Dioxus `app`, and the Kotlin `OpenLabelBridge` shim (Bluetooth + file picker).
 
-The label size is fixed (see [Limitations](#limitations)); an SVG is scaled to fit
-and centered.
-
 ## Testing (no device needed)
 
-Most of the app can be tested without an Android device or a printer:
+Most of the logic runs without an Android device or a printer:
 
 ```bash
 make test
 ```
-
-The integration tests render the sample SVG and check the printed payload is the
-right size and the label's border and text land centered.
 
 ## Building the Android app
 
@@ -68,17 +62,12 @@ make install    # build the debug APK and install it over adb
 make logcat     # watch the app's logs
 ```
 
-1. Open **OpenLabel** and grant the Bluetooth permission.
-2. Pair the printer — in Android Settings, or in-app: tap **Scan**, tap the printer,
-   accept the system pairing prompt, then **Refresh**.
-3. Select the printer and tap **Check status** — a reading confirms the connection.
-4. Tap **Load .svg**, pick a file, and tap **Print**.
+The app itself walks you through pairing a printer and printing a label.
 
 ## Building without a device
 
-The app also builds and runs on your computer as a preview-only mode: the device
-list is empty and **Load .svg** loads the bundled sample, so you can iterate on the
-UI and rendering without a phone or printer.
+The app also builds and runs on your computer in a preview-only mode (no Bluetooth),
+so you can iterate on the UI and rendering without a phone or printer.
 
 ## Limitations
 

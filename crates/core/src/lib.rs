@@ -63,6 +63,22 @@ pub fn default_print_options() -> PrintOptions {
     }
 }
 
+/// The P21 print head's fixed resolution in dots per millimetre (203 DPI).
+const DOTS_PER_MM: f32 = 203.0 / 25.4;
+
+/// The print head's imageable area in millimetres, `(width, height)`, derived from its
+/// fixed dot grid ([`LABEL_WIDTH_DOTS`] x [`LABEL_HEIGHT_DOTS`]) and resolution. The printer
+/// accepts label stock larger than this, so the design layer treats it as the true printable
+/// area rather than the label's nominal size.
+#[must_use]
+#[allow(clippy::cast_precision_loss)]
+pub fn imageable_mm() -> (f32, f32) {
+    (
+        LABEL_WIDTH_DOTS as f32 / DOTS_PER_MM,
+        LABEL_HEIGHT_DOTS as f32 / DOTS_PER_MM,
+    )
+}
+
 /// Prints a rendered `bitmap` over `transport`, returning the printer's post-print status.
 ///
 /// # Errors

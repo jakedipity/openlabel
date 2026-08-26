@@ -155,10 +155,44 @@ pub fn start_discovery() -> Result<bool> {
         .map_err(|error| jni_error("startDiscovery result", error))
 }
 
-/// Initiates system pairing (bonding) with `mac`. The OS shows the pairing prompt; once
-/// bonded, the device appears in [`list_bonded_devices`]. Returns whether bonding was
-/// initiated (or the device is already bonded).
-pub fn pair(mac: &str) -> Result<bool> {
+/// Outcome of a [`pair`] request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Bond {
+    /// The device was already bonded to this phone.
+    Bonded,
+    /// The OS pairing prompt was raised; bonding completes asynchronously (poll
+    /// [`is_bonded`]).
+    Bonding,
+    Failed,
+}
+
+/// Initiates system pairing (bonding) with `mac`. Once bonded, the device appears in
+/// [`list_bonded_devices`].
+pub fn pair(mac: &str) -> Result<Bond> {
+    let mut env = attach()?;
+    let class = bridge_class(&mut env)?;
+    let mac_arg = env
+        .new_string(mac)
+        .map_err(|error| jni_error("mac string", error))?;
+    let code = env
+        .call_static_method(
+            class,
+            "pair",
+            "(Ljava/lang/String;)I",
+            &[JValue::Object(&mac_arg)],
+        )
+        .map_err(|error| jni_error("pair", error))?
+        .i()
+        .map_err(|error| jni_error("pair result", error))?;
+    Ok(match code {
+        2 => Bond::Bonded,
+        1 => Bond::Bonding,
+        _ => Bond::Failed,
+    })
+}
+
+/// Whether `mac` is currently bonded to this phone.
+pub fn is_bonded(mac: &str) -> Result<bool> {
     let mut env = attach()?;
     let class = bridge_class(&mut env)?;
     let mac_arg = env
@@ -166,13 +200,13 @@ pub fn pair(mac: &str) -> Result<bool> {
         .map_err(|error| jni_error("mac string", error))?;
     env.call_static_method(
         class,
-        "pair",
+        "isBonded",
         "(Ljava/lang/String;)Z",
         &[JValue::Object(&mac_arg)],
     )
-    .map_err(|error| jni_error("pair", error))?
+    .map_err(|error| jni_error("isBonded", error))?
     .z()
-    .map_err(|error| jni_error("pair result", error))
+    .map_err(|error| jni_error("isBonded result", error))
 }
 
 /// Opens an RFCOMM socket to the printer at `mac` (SPP UUID, with a channel-1

@@ -1,79 +1,130 @@
 //! Platform bridge. On Android these call the JNI shim in `openlabel_core::android`;
-//! on the host they are stubs so the app runs as a hardware-free render-preview loop.
+//! on the host they are stubs so the app runs as a hardware-free preview.
 //!
-//! Blocking Bluetooth work runs on a dedicated OS thread (never the UI thread); the UI
-//! drains the result through [`take_op_status`], which the render loop polls.
+//! Blocking Bluetooth work runs on dedicated OS threads (never the UI thread) and reports
+//! back through an ordered [`OpEvent`] queue that the root poll loop drains via
+//! [`drain_events`]. Foreground reads (bonded/discovered device lists) are quick JNI calls
+//! made directly.
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
 use openlabel_core::DeviceInfo;
 
-/// Result of the most recent background Bluetooth operation, for the UI to display.
-static OP_STATUS: Mutex<Option<String>> = Mutex::new(None);
+use crate::state::Diagnostics;
 
-fn set_status(message: String) {
-    if let Ok(mut slot) = OP_STATUS.lock() {
-        *slot = Some(message);
+/// Result of a background operation, applied to [`crate::state::AppState`] in arrival
+/// order by the root poll loop.
+pub enum OpEvent {
+    /// A connection was established and the printer answered with its first readings. The
+    /// exchange that proves the device is a printer is the same one that produces them, so a
+    /// fresh connection never lands without status.
+    Connected {
+        mac: String,
+        diagnostics: Diagnostics,
+    },
+    ConnectFailed(String),
+    Diagnostics(Diagnostics),
+    DiagnosticsFailed(String),
+    Printed,
+    PrintFailed(String),
+    AddPrinterFailed(String),
+    /// The composed design rendered to its preview PNG + packed print payload, tagged with
+    /// the render generation it was requested at.
+    LabelRendered {
+        generation: u64,
+        preview_png: Vec<u8>,
+        bitmap: Vec<u8>,
+    },
+    LabelFailed(String),
+}
+
+static EVENTS: Mutex<VecDeque<OpEvent>> = Mutex::new(VecDeque::new());
+
+fn push(event: OpEvent) {
+    if let Ok(mut queue) = EVENTS.lock() {
+        queue.push_back(event);
     }
 }
 
-/// Returns and clears the latest background-operation status line, if any.
-pub fn take_op_status() -> Option<String> {
-    OP_STATUS.lock().ok().and_then(|mut slot| slot.take())
+/// Drains all pending background-operation events in arrival order.
+pub fn drain_events() -> Vec<OpEvent> {
+    EVENTS
+        .lock()
+        .map(|mut queue| queue.drain(..).collect())
+        .unwrap_or_default()
+}
+
+/// Opens (or reuses) the persistent connection to `mac` on a background thread and reads the
+/// printer's status. The read doubles as proof the device speaks the printer protocol: one
+/// that is not a printer fails here rather than reporting a connection.
+pub fn start_connect(mac: String) {
+    std::thread::spawn(move || {
+        push(match connect_and_diagnostics(&mac) {
+            Ok(diagnostics) => OpEvent::Connected { mac, diagnostics },
+            Err(error) => OpEvent::ConnectFailed(error.to_string()),
+        });
+    });
+}
+
+/// Fetches printer status and battery on a background thread.
+pub fn start_diagnostics(mac: String) {
+    std::thread::spawn(move || {
+        push(match connect_and_diagnostics(&mac) {
+            Ok(diagnostics) => OpEvent::Diagnostics(diagnostics),
+            Err(error) => OpEvent::DiagnosticsFailed(error.to_string()),
+        });
+    });
 }
 
 /// Renders + prints `bitmap` to `mac` on a background thread with the given options.
 pub fn start_print(mac: String, bitmap: Vec<u8>, options: openlabel_core::PrintOptions) {
     std::thread::spawn(move || {
-        let message = match connect_and_print(&mac, &bitmap, &options) {
-            Ok(status) => format!("Printed. {status}"),
-            Err(error) => format!("Print failed: {error}"),
-        };
-        set_status(message);
+        push(match connect_and_print(&mac, &bitmap, &options) {
+            Ok(()) => OpEvent::Printed,
+            Err(error) => OpEvent::PrintFailed(error.to_string()),
+        });
     });
 }
 
-/// Fetches printer status on a background thread.
-pub fn start_status_check(mac: String) {
+/// Rasterizes a composed label SVG on a background thread so the potentially slow render
+/// never blocks the UI coordinator loop. `generation` tags the result so a stale render
+/// can be discarded.
+pub fn start_render_svg(generation: u64, svg: String, font_dir: Option<PathBuf>) {
     std::thread::spawn(move || {
-        let message = match connect_and_status(&mac) {
-            Ok(status) => format!("Printer OK: {status}"),
-            Err(error) => format!("Status failed: {error}"),
-        };
-        set_status(message);
+        push(
+            match openlabel_core::render_svg(&svg, font_dir.as_deref()) {
+                Ok(label) => OpEvent::LabelRendered {
+                    generation,
+                    preview_png: label.preview_png,
+                    bitmap: label.bitmap,
+                },
+                Err(error) => OpEvent::LabelFailed(format!("SVG error: {error}")),
+            },
+        );
     });
 }
 
-/// Opens (or reuses) the persistent connection to `mac` on a background thread, so the
-/// printer shows as connected before any operation.
-pub fn start_connect(mac: String) {
+/// Adds the scanned device at `mac` as a printer on a background thread: pairs with it if
+/// needed, then connects and confirms it speaks the printer protocol. Reports the same
+/// [`OpEvent::Connected`] as any other connection, so a device only becomes a printer here by
+/// answering.
+pub fn start_add_printer(mac: String) {
     std::thread::spawn(move || {
-        let message = match open_connection(&mac) {
-            Ok(()) => "Connected.".to_owned(),
-            Err(error) => format!("Connect failed: {error}"),
-        };
-        set_status(message);
-    });
-}
-
-/// Initiates system pairing with `mac` on a background thread. The OS shows the pairing
-/// prompt; once bonded the device appears in [`list_devices`].
-pub fn start_pair(mac: String) {
-    std::thread::spawn(move || {
-        let message = match pair(&mac) {
-            Ok(true) => "Pairing started — accept the system prompt, then Refresh.".to_owned(),
-            Ok(false) => "Could not start pairing.".to_owned(),
-            Err(error) => format!("Pair failed: {error}"),
-        };
-        set_status(message);
+        push(match add_printer(&mac) {
+            Ok(diagnostics) => OpEvent::Connected { mac, diagnostics },
+            Err(error) => OpEvent::AddPrinterFailed(error.to_string()),
+        });
     });
 }
 
 #[cfg(target_os = "android")]
 mod imp {
-    use super::*;
-    use openlabel_core::android;
+    use std::time::Duration;
+
+    use super::{DeviceInfo, Diagnostics, PathBuf};
+    use openlabel_core::{android, Error};
 
     pub fn cache_base() -> PathBuf {
         android::cache_dir()
@@ -86,53 +137,94 @@ mod imp {
     }
 
     pub fn start_discovery() {
-        let _ = android::start_discovery();
+        android::start_discovery().ok();
     }
 
     pub fn discovered_devices() -> Vec<DeviceInfo> {
         android::discovered_devices().unwrap_or_default()
     }
 
-    pub(super) fn pair(mac: &str) -> openlabel_core::Result<bool> {
-        android::pair(mac)
-    }
-
-    pub(super) fn open_connection(mac: &str) -> openlabel_core::Result<()> {
-        android::connect(mac).map(|_| ())
-    }
-
     pub fn disconnect() {
-        let _ = android::disconnect();
+        android::disconnect().ok();
     }
 
     pub fn request_pick_svg() {
-        let _ = android::pick_svg();
+        android::pick_svg().ok();
     }
 
     pub fn take_picked_svg_path() -> Option<String> {
         android::take_picked_svg_path()
     }
 
+    /// Interval between bond-state checks while the OS pairing prompt is up.
+    const BOND_POLL: Duration = Duration::from_millis(500);
+    /// Bond-state checks before an add gives up — a minute, since bonding waits on a system
+    /// prompt the user has to accept.
+    const BOND_ATTEMPTS: u32 = 120;
+
+    pub(super) fn add_printer(mac: &str) -> openlabel_core::Result<Diagnostics> {
+        match android::pair(mac)? {
+            android::Bond::Bonded => {}
+            android::Bond::Bonding => await_bond(mac)?,
+            android::Bond::Failed => {
+                return Err(Error::Transport("could not start pairing".to_owned()));
+            }
+        }
+        connect_and_diagnostics(mac)
+    }
+
+    /// Blocks until `mac` reports as bonded, giving up once the polls are exhausted.
+    fn await_bond(mac: &str) -> openlabel_core::Result<()> {
+        for _ in 0..BOND_ATTEMPTS {
+            if android::is_bonded(mac)? {
+                return Ok(());
+            }
+            std::thread::sleep(BOND_POLL);
+        }
+        Err(Error::Transport("pairing was not completed".to_owned()))
+    }
+
+    /// Opens the RFCOMM socket and reads status and battery over it. The socket alone says
+    /// nothing about what the device is — the exchange is what identifies a printer.
+    pub(super) fn connect_and_diagnostics(mac: &str) -> openlabel_core::Result<Diagnostics> {
+        let status = openlabel_core::fetch_status(android::connect(mac)?)?;
+        let battery = openlabel_core::fetch_battery(android::connect(mac)?)?;
+        Ok(super::diagnostics_from(&status, &battery))
+    }
+
     pub(super) fn connect_and_print(
         mac: &str,
         bitmap: &[u8],
         options: &openlabel_core::PrintOptions,
-    ) -> openlabel_core::Result<openlabel_core::PrinterStatus> {
+    ) -> openlabel_core::Result<()> {
         let transport = android::connect(mac)?;
-        openlabel_core::print_label(transport, bitmap, options)
+        openlabel_core::print_label(transport, bitmap, options)?;
+        Ok(())
     }
+}
 
-    pub(super) fn connect_and_status(
-        mac: &str,
-    ) -> openlabel_core::Result<openlabel_core::PrinterStatus> {
-        let transport = android::connect(mac)?;
-        openlabel_core::fetch_status(transport)
+#[cfg(target_os = "android")]
+fn diagnostics_from(
+    status: &openlabel_core::PrinterStatus,
+    battery: &openlabel_core::BatteryData,
+) -> Diagnostics {
+    Diagnostics {
+        readiness: status.readiness.to_string(),
+        health: status.readiness.into(),
+        label: status
+            .has_readable_label()
+            .then_some((status.label_width_mm, status.label_length_mm)),
+        paper: status
+            .has_readable_label()
+            .then(|| status.paper_type.to_string()),
+        battery_percent: battery.battery_level_percent,
+        charging: battery.charging,
     }
 }
 
 #[cfg(not(target_os = "android"))]
 mod imp {
-    use super::*;
+    use super::{DeviceInfo, Diagnostics, Mutex, PathBuf};
 
     static PICK_PENDING: Mutex<bool> = Mutex::new(false);
 
@@ -140,7 +232,7 @@ mod imp {
         std::env::temp_dir()
     }
 
-    /// No bonded devices off-device; the host build is a render-preview loop only.
+    /// No bonded devices off-device; the host build is a preview loop only.
     pub fn list_devices() -> Vec<DeviceInfo> {
         Vec::new()
     }
@@ -151,20 +243,10 @@ mod imp {
         Vec::new()
     }
 
-    pub(super) fn pair(_mac: &str) -> openlabel_core::Result<bool> {
-        Err(openlabel_core::Error::Transport(
-            "pairing requires a physical device".to_owned(),
-        ))
-    }
-
-    pub(super) fn open_connection(_mac: &str) -> openlabel_core::Result<()> {
-        Ok(())
-    }
-
     pub fn disconnect() {}
 
-    /// Off-device, "picking" resolves to the bundled sample fixture so the preview
-    /// path can be exercised without SAF.
+    /// Off-device, "picking" resolves to the bundled sample fixture so the preview path
+    /// can be exercised without SAF.
     pub fn request_pick_svg() {
         if let Ok(mut pending) = PICK_PENDING.lock() {
             *pending = true;
@@ -181,21 +263,33 @@ mod imp {
         }
     }
 
+    pub(super) fn add_printer(_mac: &str) -> openlabel_core::Result<Diagnostics> {
+        Err(openlabel_core::Error::Transport(
+            "pairing requires a physical device".to_owned(),
+        ))
+    }
+
+    /// Sample data so the device page renders fully in the host preview loop. This host stub
+    /// mirrors the fallible Android signature but can't fail.
+    #[allow(clippy::unnecessary_wraps)]
+    pub(super) fn connect_and_diagnostics(_mac: &str) -> openlabel_core::Result<Diagnostics> {
+        Ok(Diagnostics {
+            readiness: "Ready (preview)".to_owned(),
+            health: openlabel_core::ReadinessStatus::Ready.into(),
+            label: Some((14, 40)),
+            paper: Some("Gapped".to_owned()),
+            battery_percent: 76,
+            charging: false,
+        })
+    }
+
     pub(super) fn connect_and_print(
         _mac: &str,
         _bitmap: &[u8],
         _options: &openlabel_core::PrintOptions,
-    ) -> openlabel_core::Result<openlabel_core::PrinterStatus> {
+    ) -> openlabel_core::Result<()> {
         Err(openlabel_core::Error::Transport(
             "printing requires a physical device".to_owned(),
-        ))
-    }
-
-    pub(super) fn connect_and_status(
-        _mac: &str,
-    ) -> openlabel_core::Result<openlabel_core::PrinterStatus> {
-        Err(openlabel_core::Error::Transport(
-            "status requires a physical device".to_owned(),
         ))
     }
 }
@@ -204,4 +298,4 @@ pub use imp::{
     cache_base, disconnect, discovered_devices, list_devices, request_pick_svg, start_discovery,
     take_picked_svg_path,
 };
-use imp::{connect_and_print, connect_and_status, open_connection, pair};
+use imp::{add_printer, connect_and_diagnostics, connect_and_print};

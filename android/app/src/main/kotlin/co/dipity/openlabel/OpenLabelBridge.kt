@@ -131,17 +131,38 @@ object OpenLabelBridge {
     }
   }
 
-  /** Initiates system pairing with [mac]. The OS shows the pairing prompt; on success
-   * the device joins [listBondedDevices]. Returns true if already bonded or bonding began. */
+  const val PAIR_FAILED = 0
+  const val PAIR_BONDING = 1
+  const val PAIR_BONDED = 2
+
+  /** Initiates system pairing with [mac]. Returns [PAIR_BONDED] if the device is already
+   * bonded, [PAIR_BONDING] if the OS pairing prompt was raised (bonding completes
+   * asynchronously — poll [isBonded]), or [PAIR_FAILED]. */
   @JvmStatic
-  fun pair(mac: String): Boolean {
-    val adapter = adapter() ?: return false
+  fun pair(mac: String): Int {
+    val adapter = adapter() ?: return PAIR_FAILED
     return try {
       val device = adapter.getRemoteDevice(mac)
       adapter.cancelDiscovery()
-      device.bondState == BluetoothDevice.BOND_BONDED || device.createBond()
+      when {
+        device.bondState == BluetoothDevice.BOND_BONDED -> PAIR_BONDED
+        device.createBond() -> PAIR_BONDING
+        else -> PAIR_FAILED
+      }
     } catch (error: Exception) {
       Log.e(TAG, "pair failed", error)
+      PAIR_FAILED
+    }
+  }
+
+  /** Whether [mac] is currently bonded to this phone. */
+  @JvmStatic
+  fun isBonded(mac: String): Boolean {
+    val adapter = adapter() ?: return false
+    return try {
+      adapter.getRemoteDevice(mac).bondState == BluetoothDevice.BOND_BONDED
+    } catch (error: Exception) {
+      Log.w(TAG, "bond state failed", error)
       false
     }
   }
@@ -191,6 +212,7 @@ object OpenLabelBridge {
         try {
           val socket = device.createRfcommSocketToServiceRecord(SPP_UUID)
           socket.connect()
+          Log.i(TAG, "connected to $mac over the SPP service record")
           socket
         } catch (primary: Exception) {
           Log.w(TAG, "SPP UUID connect failed, trying channel-1 reflection", primary)
@@ -199,6 +221,7 @@ object OpenLabelBridge {
               .getMethod("createRfcommSocket", Int::class.javaPrimitiveType)
               .invoke(device, 1) as BluetoothSocket
           fallback.connect()
+          Log.i(TAG, "connected to $mac over raw channel 1")
           fallback
         }
       socket = opened
@@ -268,10 +291,16 @@ object OpenLabelBridge {
         Thread.sleep(10)
       }
       val ready = minOf(max, stream.available())
-      if (ready <= 0) return ByteArray(0)
+      if (ready <= 0) {
+        Log.w(TAG, "RX: nothing within ${timeoutMs}ms")
+        return ByteArray(0)
+      }
       val buffer = ByteArray(ready)
       val read = stream.read(buffer, 0, ready)
-      return if (read <= 0) ByteArray(0) else buffer.copyOf(read)
+      if (read <= 0) return ByteArray(0)
+      val received = buffer.copyOf(read)
+      Log.i(TAG, "RX(${read}B): ${received.joinToString(" ") { "%02x".format(it) }}")
+      return received
     } catch (error: Exception) {
       Log.e(TAG, "read failed", error)
       return ByteArray(0)

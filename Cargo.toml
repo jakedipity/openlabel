@@ -1,6 +1,7 @@
 [workspace]
 members = [
   "crates/protocol",
+  "crates/graphics",
   "crates/core",
 ]
 # The Dioxus Android app is built with the Dioxus CLI (`dx`) against the Android
@@ -10,11 +11,12 @@ members = [
 exclude = ["app"]
 resolver = "3"
 
-# The protocol crate (nelko-p21-rs) is vendored under crates/protocol (see its
-# VENDORED.md) so we can add a configurable label gap. The graphics crate is reused
-# unchanged from upstream as a git dependency pinned to the same commit.
+# The protocol crate (nelko-p21-rs) and the graphics crate (nelko-p21-graphics) are
+# vendored under crates/protocol and crates/graphics (see their VENDORED.md files) so we
+# can make small local modifications — a configurable label gap and portrait-native
+# rendering, respectively.
 [workspace.dependencies]
-nelko-p21-graphics = { git = "https://github.com/julienvincent/nelko-p21-rs", rev = "49a619169620287f90195fa85d036af39dc2ae73" }
+nelko-p21-graphics = { path = "crates/graphics" }
 
 [workspace.lints.clippy]
 all = "warn"

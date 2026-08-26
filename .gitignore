@@ -8,5 +8,8 @@
 /app/.dioxus
 *.apk
 
+# Codegraph
+/.codegraph
+
 # OS / editor
 .DS_Store

@@ -63,10 +63,10 @@ fn sample_svg_renders_to_the_fixed_label() {
 }
 
 #[test]
-fn preview_is_284x96_landscape() {
+fn preview_is_96x284_portrait() {
     let label = render_svg(&sample_svg(), Some(&asset("assets/fonts"))).expect("render");
     let gray = decode_preview(&label.preview_png);
-    assert_eq!((gray.width, gray.height), (284, 96));
+    assert_eq!((gray.width, gray.height), (96, 284));
 }
 
 #[test]
