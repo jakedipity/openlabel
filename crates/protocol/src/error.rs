@@ -8,6 +8,10 @@ pub enum Error {
   InvalidResponse(Vec<u8>),
   #[error("unsupported value {value} for {kind}")]
   UnsupportedValue { kind: &'static str, value: u8 },
+  #[error("invalid payload: expected {expected} bytes, got {actual}")]
+  InvalidPayload { expected: usize, actual: usize },
+  #[error("this printer does not support {operation}")]
+  Unsupported { operation: &'static str },
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

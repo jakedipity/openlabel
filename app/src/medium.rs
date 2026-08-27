@@ -9,6 +9,7 @@ use std::io;
 use std::path::PathBuf;
 
 use base64::Engine;
+use openlabel_core::PrinterModel;
 use uuid::Uuid;
 
 use crate::editor::{Canvas, Shape};
@@ -102,10 +103,10 @@ impl Medium {
     }
 }
 
-/// The connected printer's imageable area in millimetres. Smaller than some label stock, so
-/// the design layer marks the region outside it as unprintable.
-pub fn imageable() -> Canvas {
-    let (w, h) = openlabel_core::imageable_mm();
+/// `model`'s imageable area in millimetres. Smaller than some label stock, so the design layer
+/// marks the region outside it as unprintable.
+pub fn imageable(model: PrinterModel) -> Canvas {
+    let (w, h) = openlabel_core::imageable_mm(model);
     Canvas { w, h }
 }
 
@@ -208,6 +209,9 @@ pub fn system_media() -> Vec<Medium> {
         ("system-40x30", "40 × 30 mm", 40.0, 30.0, 2.0, Shape::Rectangle),
         ("system-30x15", "30 × 15 mm", 30.0, 15.0, 2.0, Shape::Rounded),
         ("system-20x20", "20 × 20 mm", 20.0, 20.0, 2.0, Shape::Circle),
+        ("system-4x6in", "4 × 6 in (102 × 152 mm)", 101.6, 152.4, 3.0, Shape::Rectangle),
+        ("system-102x76", "102 × 76 mm", 101.6, 76.2, 3.0, Shape::Rectangle),
+        ("system-57x32", "57 × 32 mm", 57.0, 32.0, 3.0, Shape::Rounded),
     ]
     .into_iter()
     .map(|(id, name, width_mm, height_mm, gap_mm, shape)| Medium {
@@ -305,6 +309,17 @@ mod tests {
             gap_mm: 3.0,
             shape: Shape::Rounded,
         }
+    }
+
+    #[test]
+    fn shipping_label_presets_are_available_for_a_desktop_printer() {
+        let media = system_media();
+        let four_by_six = media
+            .iter()
+            .find(|medium| medium.id == "system-4x6in")
+            .expect("4x6 preset");
+        assert!((four_by_six.width_mm - 101.6).abs() < f32::EPSILON);
+        assert!((four_by_six.height_mm - 152.4).abs() < f32::EPSILON);
     }
 
     #[test]

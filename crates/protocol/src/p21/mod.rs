@@ -7,12 +7,15 @@ use std::io::{Read, Write};
 use crate::Result;
 use crate::io::read_response;
 use crate::printer::Printer;
+use crate::target::Target;
 use crate::types::{
   BatteryData, BeepSetting, DeviceConfig, PrintOptions, PrinterStatus, ReadinessStatus,
   TimeoutSetting,
 };
 
-pub use crate::pixels::{BITMAP_LEN, LABEL_HEIGHT_DOTS, LABEL_WIDTH_BYTES, LABEL_WIDTH_DOTS};
+pub use crate::pixels::{
+  BITMAP_LEN, LABEL_HEIGHT_DOTS, LABEL_WIDTH_BYTES, LABEL_WIDTH_DOTS, P21_TARGET,
+};
 
 pub struct NelkoP21<T> {
   transport: T,
@@ -42,6 +45,10 @@ impl<T: Read + Write> NelkoP21<T> {
 }
 
 impl<T: Read + Write> Printer for NelkoP21<T> {
+  fn target(&self) -> Target {
+    P21_TARGET
+  }
+
   fn readiness(&mut self) -> Result<ReadinessStatus> {
     let response = self.send_ascii_command("\x1b!?")?;
     response

@@ -767,12 +767,19 @@ mod tests {
             Element::svg("box".to_owned(), svg_src.to_owned(), C, Orientation::Deg0),
         ];
         let svg = compose_svg(&elements, C);
-        let label = openlabel_core::render_svg(&svg, None).expect("composed design renders");
-        assert_eq!(label.bitmap.len(), openlabel_core::BITMAP_LEN);
-        assert!(
-            label.bitmap.iter().any(|byte| *byte != 0xff),
-            "expected ink"
-        );
+        for model in [
+            openlabel_core::PrinterModel::NelkoP21,
+            openlabel_core::PrinterModel::PhomemoD530Pro,
+        ] {
+            let target = model.target_for((C.w, C.h));
+            let label =
+                openlabel_core::render_svg(&svg, target, None).expect("composed design renders");
+            assert_eq!(label.bitmap.len(), target.len());
+            assert!(
+                label.bitmap.iter().any(|byte| *byte != 0xff),
+                "expected ink for {model:?}"
+            );
+        }
     }
 
     #[test]

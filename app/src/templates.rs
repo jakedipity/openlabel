@@ -11,6 +11,7 @@ use std::time::SystemTime;
 
 use base64::Engine;
 use jiff::{Timestamp, Unit, Zoned};
+use openlabel_core::PrinterModel;
 use uuid::Uuid;
 
 use crate::editor::{self, Canvas, Element, Orientation, Shape};
@@ -327,12 +328,12 @@ pub fn list() -> Vec<String> {
 
 /// Loads every saved template and renders each to a thumbnail data URI, sorted by id.
 /// Templates that fail to load are skipped.
-pub fn entries() -> Vec<TemplateEntry> {
+pub fn entries(model: PrinterModel) -> Vec<TemplateEntry> {
     list()
         .into_iter()
         .filter_map(|id| {
             let template = load(&id).ok()?;
-            let editable = editor::editable(template.canvas, crate::medium::imageable());
+            let editable = editor::editable(template.canvas, crate::medium::imageable(model));
             let svg = editor::preview_svg(&template.elements, editable, template.orientation);
             let thumbnail = format!(
                 "data:image/svg+xml;base64,{}",

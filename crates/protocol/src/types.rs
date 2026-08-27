@@ -2,12 +2,20 @@ use std::fmt;
 
 use crate::{Error, Result};
 
+/// The printer's answer to `<ESC>!?`, a standard TSPL one-byte status shared by both the
+/// Nelko P21 and the Phomemo D530 Pro.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReadinessStatus {
   Ready,
   LidOpen,
+  PaperJam,
   OutOfPaper,
+  Paused,
   Busy,
+  Error,
+  /// The printer answered but implements no status query this understands. Distinct from
+  /// [`ReadinessStatus::Unknown`], which carries a code the printer did report.
+  NotReported,
   Unknown(u8),
 }
 
@@ -16,8 +24,11 @@ impl From<u8> for ReadinessStatus {
     match value {
       0 => Self::Ready,
       1 => Self::LidOpen,
+      2 => Self::PaperJam,
       4 => Self::OutOfPaper,
+      16 => Self::Paused,
       32 => Self::Busy,
+      128 => Self::Error,
       value => Self::Unknown(value),
     }
   }
@@ -28,8 +39,12 @@ impl fmt::Display for ReadinessStatus {
     match self {
       Self::Ready => f.write_str("Ready"),
       Self::LidOpen => f.write_str("Lid Open"),
+      Self::PaperJam => f.write_str("Paper jam"),
       Self::OutOfPaper => f.write_str("Paper not loaded"),
+      Self::Paused => f.write_str("Paused"),
       Self::Busy => f.write_str("Busy"),
+      Self::Error => f.write_str("Printer error"),
+      Self::NotReported => f.write_str("Not reported"),
       Self::Unknown(value) => write!(f, "Unknown ({value})"),
     }
   }

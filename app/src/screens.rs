@@ -9,7 +9,7 @@ mod style;
 
 use dioxus::prelude::*;
 use dioxus_icons::lucide::{ChevronRight, Minus, Plus};
-use openlabel_core::PrintOptions;
+use openlabel_core::{PrintJob, PrintOptions, PrinterModel};
 
 use crate::editor;
 use crate::medium::{self, Medium};
@@ -522,6 +522,7 @@ pub fn PrintersScreen() -> Element {
                     for device in state.devices.read().iter().cloned() {
                         {
                             let is_connected = connection.connected_mac() == Some(device.mac.as_str());
+                            let model = PrinterModel::from_device_name(&device.name);
                             rsx! {
                                 button {
                                     key: "{device.mac}",
@@ -529,7 +530,7 @@ pub fn PrintersScreen() -> Element {
                                     onclick: move |_| open_device_detail(&state, &device.mac),
                                     div {
                                         div { class: "strong", "{device.name}" }
-                                        div { class: "muted small", "{device.mac}" }
+                                        div { class: "muted small", "{model.label()} · {device.mac}" }
                                     }
                                     div { class: "row",
                                         if is_connected {
@@ -639,10 +640,25 @@ fn open_device_detail(state: &AppState, mac: &str) {
 fn connect(state: &AppState, mac: String) {
     let mut connection = state.connection;
     let mut diagnostics = state.diagnostics;
+    let model = model_of(state, &mac);
     connection.set(ConnectionState::Connecting(mac.clone()));
     diagnostics.set(None);
     state.notify(Toast::info("Connecting…"));
-    platform::start_connect(mac);
+    platform::start_connect(mac, model);
+}
+
+/// The model of the added printer at `mac`, from the name it advertises. Falls back to the
+/// default model when the address isn't in the added list — the connect exchange then
+/// confirms what it actually is.
+fn model_of(state: &AppState, mac: &str) -> PrinterModel {
+    state
+        .devices
+        .peek()
+        .iter()
+        .find(|device| device.mac == mac)
+        .map_or_else(PrinterModel::default, |device| {
+            PrinterModel::from_device_name(&device.name)
+        })
 }
 
 fn disconnect(state: &AppState) {
@@ -657,7 +673,8 @@ fn disconnect(state: &AppState) {
 fn refresh_diagnostics(state: &AppState) {
     if let Some(mac) = state.connection.read().connected_mac().map(str::to_owned) {
         state.notify(Toast::info("Refreshing status…"));
-        platform::start_diagnostics(mac);
+        let model = *state.model.peek();
+        platform::start_diagnostics(mac, model);
     }
 }
 
@@ -680,10 +697,11 @@ fn start_scan(state: &AppState) {
 fn add_printer(state: &AppState, device: openlabel_core::DeviceInfo) {
     let mut connection = state.connection;
     let mut diagnostics = state.diagnostics;
+    let model = PrinterModel::from_device_name(&device.name);
     connection.set(ConnectionState::Connecting(device.mac.clone()));
     diagnostics.set(None);
     state.notify(Toast::info(format!("Adding {}…", device.name)));
-    platform::start_add_printer(device.mac);
+    platform::start_add_printer(device.mac, model);
 }
 
 /// Starts a new template by opening the New-template page with an empty name and no medium.
@@ -780,7 +798,10 @@ fn set_geometry(
     let mut shape_signal = state.shape;
     let mut orientation_signal = state.orientation;
     label_signal.set(label);
-    canvas.set(editor::editable(label, medium::imageable()));
+    canvas.set(editor::editable(
+        label,
+        medium::imageable(*state.model.peek()),
+    ));
     gap.set(gap_mm);
     shape_signal.set(shape);
     orientation_signal.set(orientation);
@@ -871,7 +892,7 @@ fn persist_design(state: &AppState) -> bool {
     match templates::save(&id, &name, label, gap, shape, orientation, &state.elements.peek()) {
         Ok(()) => {
             let mut list = state.templates;
-            list.set(templates::entries());
+            list.set(templates::entries(*state.model.peek()));
             true
         }
         Err(error) => {
@@ -908,7 +929,7 @@ fn rename_template(state: &AppState, id: &str, new_name: &str) {
     match templates::rename(id, new_name) {
         Ok(()) => {
             let mut list = state.templates;
-            list.set(templates::entries());
+            list.set(templates::entries(*state.model.peek()));
             state.notify(Toast::success("Template renamed."));
         }
         Err(error) => state.notify(Toast::error(format!("Rename failed: {error}"))),
@@ -919,7 +940,7 @@ fn delete_template(state: &AppState, id: &str) {
     match templates::delete(id) {
         Ok(()) => {
             let mut list = state.templates;
-            list.set(templates::entries());
+            list.set(templates::entries(*state.model.peek()));
             state.notify(Toast::info("Template deleted."));
         }
         Err(error) => state.notify(Toast::error(format!("Delete failed: {error}"))),
@@ -998,15 +1019,22 @@ fn start_print(state: &AppState) {
     let mac = state.connection.read().connected_mac().map(str::to_owned);
     let payload = state.bitmap.read().clone();
     if let (Some(mac), Some(payload)) = (mac, payload) {
+        let label = *state.label.read();
+        let canvas = *state.canvas.read();
+        let job = PrintJob::new(
+            *state.model.read(),
+            (label.w, label.h),
+            (canvas.w, canvas.h),
+        );
         let options = PrintOptions {
             density: *state.density.read(),
             copies: *state.copies.read(),
-            gap_mm: 5.0,
+            gap_mm: *state.gap.read(),
             gap_offset_mm: 0.0,
         };
         printing.set(true);
         state.notify(Toast::info("Printing…"));
-        platform::start_print(mac, payload, options);
+        platform::start_print(mac, job, payload, options);
     }
 }
 

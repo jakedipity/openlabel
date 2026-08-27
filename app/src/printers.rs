@@ -12,8 +12,8 @@
 use std::io;
 use std::path::PathBuf;
 
-use dioxus::prelude::WritableExt;
-use openlabel_core::DeviceInfo;
+use dioxus::prelude::{ReadableExt, WritableExt};
+use openlabel_core::{DeviceInfo, PrinterModel};
 use serde::{Deserialize, Serialize};
 
 use crate::platform;
@@ -82,11 +82,31 @@ pub fn addable(discovered: &[DeviceInfo], added: &[DeviceInfo]) -> Vec<DeviceInf
         .collect()
 }
 
+/// The model the app should design against, given the added printers and which one (if any)
+/// is connected.
+///
+/// The connected printer wins; otherwise the first added one stands in, so a user with only a
+/// D530 Pro added gets its canvas without having to connect first. With nothing added there is
+/// nothing to infer from, and the default applies.
+#[must_use]
+pub fn active_model(added: &[DeviceInfo], connected: Option<&str>) -> PrinterModel {
+    let device = connected
+        .and_then(|mac| added.iter().find(|device| device.mac == mac))
+        .or_else(|| added.first());
+    device.map_or_else(PrinterModel::default, |device| {
+        PrinterModel::from_device_name(&device.name)
+    })
+}
+
 /// Re-reads the bonded devices and narrows them to the confirmed printers in
-/// [`AppState::devices`].
+/// [`AppState::devices`], then adopts the model those printers imply.
 pub fn refresh(state: &AppState) {
     let mut devices = state.devices;
-    devices.set(only_printers(platform::list_devices(), &verified()));
+    let mut model = state.model;
+    let added = only_printers(platform::list_devices(), &verified());
+    let connection = state.connection.peek().connected_mac().map(str::to_owned);
+    model.set(active_model(&added, connection.as_deref()));
+    devices.set(added);
 }
 
 #[cfg(test)]
@@ -118,6 +138,28 @@ mod tests {
         assert_eq!(addable(&discovered, &added), vec![device("Speaker", "aa")]);
         assert!(addable(&discovered, &discovered).is_empty());
         assert_eq!(addable(&discovered, &[]), discovered);
+    }
+
+    #[test]
+    fn the_active_model_prefers_the_connected_printer_then_the_first_added() {
+        let p21 = device("P21", "bb");
+        let d530 = device("D530Pro", "cc");
+
+        assert_eq!(
+            active_model(&[p21.clone(), d530.clone()], Some("cc")),
+            PrinterModel::PhomemoD530Pro
+        );
+        assert_eq!(
+            active_model(&[d530.clone(), p21.clone()], None),
+            PrinterModel::PhomemoD530Pro
+        );
+        assert_eq!(active_model(&[p21], None), PrinterModel::NelkoP21);
+        // An address that is not in the added list falls back to the first added printer.
+        assert_eq!(
+            active_model(&[d530], Some("zz")),
+            PrinterModel::PhomemoD530Pro
+        );
+        assert_eq!(active_model(&[], None), PrinterModel::default());
     }
 
     #[test]

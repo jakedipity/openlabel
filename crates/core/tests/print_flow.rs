@@ -7,9 +7,15 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 
 use openlabel_core::{
-    default_print_options, fetch_battery, fetch_status, print_label, BtTransport, Error,
-    PrintOptions, ReadinessStatus, Result, BITMAP_LEN,
+    default_print_options, fetch_battery, fetch_status, print_label, BtTransport, Error, PrintJob,
+    PrintOptions, PrinterModel, ReadinessStatus, Result, BITMAP_LEN,
 };
+
+/// The P21 job every P21 test prints. Its geometry is inert: the P21 images one fixed frame
+/// whatever the label, so only the model selects behaviour here.
+fn p21_job() -> PrintJob {
+    PrintJob::new(PrinterModel::NelkoP21, (14.0, 40.0), (12.0, 35.5))
+}
 
 /// A transport that replays a canned response and records everything written. Cloneable
 /// (shared inner state) so a test can inspect the written bytes after the consuming call.
@@ -105,7 +111,7 @@ fn fetch_status_round_trip() {
     let transport = ScriptedTransport::new(status_frame());
     let handle = transport.clone();
 
-    let status = fetch_status(transport).expect("status");
+    let status = fetch_status(transport, PrinterModel::NelkoP21).expect("status");
 
     assert_eq!(handle.written(), b"\x1b!o\r\n");
     assert_eq!(status.readiness, ReadinessStatus::Busy);
@@ -118,7 +124,7 @@ fn fetch_battery_round_trip() {
     let transport = ScriptedTransport::new(battery_frame());
     let handle = transport.clone();
 
-    let battery = fetch_battery(transport).expect("battery");
+    let battery = fetch_battery(transport, PrinterModel::NelkoP21).expect("battery");
 
     assert_eq!(handle.written(), b"BATTERY?\r\n");
     assert_eq!(battery.battery_level_percent, 85);
@@ -131,7 +137,8 @@ fn print_label_round_trip_emits_geometry_and_payload() {
     let handle = transport.clone();
     let bitmap = vec![0xff_u8; BITMAP_LEN];
 
-    let status = print_label(transport, &bitmap, &default_print_options()).expect("print");
+    let status =
+        print_label(transport, p21_job(), &bitmap, &default_print_options()).expect("print");
     let written = handle.written();
 
     assert!(contains(&written, b"SIZE 14.0 mm,40.0 mm"));
@@ -155,7 +162,7 @@ fn print_label_clamps_density_and_honors_copies() {
         gap_offset_mm: 0.0,
     };
 
-    print_label(transport, &bitmap, &options).expect("print");
+    print_label(transport, p21_job(), &bitmap, &options).expect("print");
     let written = handle.written();
 
     assert!(contains(&written, b"DENSITY 15"));
@@ -174,7 +181,7 @@ fn print_label_emits_configured_gap() {
         gap_offset_mm: 0.0,
     };
 
-    print_label(transport, &bitmap, &options).expect("print");
+    print_label(transport, p21_job(), &bitmap, &options).expect("print");
     let written = handle.written();
 
     assert!(contains(&written, b"GAP 2.5 mm,0.0 mm"));
@@ -193,7 +200,7 @@ fn print_label_emits_configured_gap_offset() {
         gap_offset_mm: 3.0,
     };
 
-    print_label(transport, &bitmap, &options).expect("print");
+    print_label(transport, p21_job(), &bitmap, &options).expect("print");
     let written = handle.written();
 
     assert!(contains(&written, b"GAP 8.0 mm,3.0 mm"));
@@ -204,7 +211,7 @@ fn fetch_status_reassembles_a_trickled_response() {
     // The printer returns one byte per read; the buffered adapter must still reassemble
     // and parse the full 16-byte frame.
     let transport = ScriptedTransport::new(status_frame()).with_read_chunk(1);
-    let status = fetch_status(transport).expect("status");
+    let status = fetch_status(transport, PrinterModel::NelkoP21).expect("status");
     assert_eq!(status.readiness, ReadinessStatus::Busy);
     assert_eq!(status.label_width_mm, 14);
 }
@@ -214,7 +221,7 @@ fn status_errors_when_printer_is_silent() {
     // A transport that never returns data: the protocol sees an empty response and the
     // error surfaces through the public Result rather than hanging.
     let transport = ScriptedTransport::new(Vec::new());
-    assert!(fetch_status(transport).is_err());
+    assert!(fetch_status(transport, PrinterModel::NelkoP21).is_err());
 }
 
 #[test]
@@ -224,7 +231,7 @@ fn status_errors_on_a_truncated_frame() {
     let mut partial = status_frame();
     partial.truncate(8);
     let transport = ScriptedTransport::new(partial).with_read_chunk(3);
-    assert!(fetch_status(transport).is_err());
+    assert!(fetch_status(transport, PrinterModel::NelkoP21).is_err());
 }
 
 #[test]
@@ -233,5 +240,5 @@ fn print_label_errors_when_the_socket_drops_mid_send() {
     // error must surface through the public Result rather than panic or hang.
     let transport = ScriptedTransport::new(status_frame()).with_write_budget(4);
     let bitmap = vec![0xff_u8; BITMAP_LEN];
-    assert!(print_label(transport, &bitmap, &default_print_options()).is_err());
+    assert!(print_label(transport, p21_job(), &bitmap, &default_print_options()).is_err());
 }

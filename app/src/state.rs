@@ -8,7 +8,7 @@ use std::path::PathBuf;
 
 use dioxus::prelude::*;
 use dioxus_icons::lucide::{Bluetooth, LayoutTemplate, Settings};
-use openlabel_core::{DeviceInfo, ReadinessStatus};
+use openlabel_core::{DeviceInfo, PrinterModel, ReadinessStatus};
 
 use crate::editor::{Canvas, Element, Orientation, Shape};
 use crate::medium::Medium;
@@ -92,6 +92,9 @@ pub enum Health {
     Ready,
     Busy,
     NeedsAttention,
+    /// The printer is reachable but reports no readiness — it implements no status query.
+    /// Distinct from `NeedsAttention`: nothing is wrong, there is just nothing to show.
+    Unreported,
 }
 
 impl From<ReadinessStatus> for Health {
@@ -99,8 +102,12 @@ impl From<ReadinessStatus> for Health {
         match readiness {
             ReadinessStatus::Ready => Health::Ready,
             ReadinessStatus::Busy => Health::Busy,
+            ReadinessStatus::NotReported => Health::Unreported,
             ReadinessStatus::LidOpen
+            | ReadinessStatus::PaperJam
             | ReadinessStatus::OutOfPaper
+            | ReadinessStatus::Paused
+            | ReadinessStatus::Error
             | ReadinessStatus::Unknown(_) => Health::NeedsAttention,
         }
     }
@@ -113,6 +120,7 @@ impl Health {
             Health::Ready => "state-tile ready",
             Health::Busy => "state-tile busy",
             Health::NeedsAttention => "state-tile warn",
+            Health::Unreported => "state-tile muted",
         }
     }
 
@@ -122,13 +130,24 @@ impl Health {
             Health::Ready => "Ready to print",
             Health::Busy => "Working",
             Health::NeedsAttention => "Needs attention",
+            Health::Unreported => "This printer reports no status",
         }
     }
 }
 
-/// A snapshot of the printer's reported status and battery, for the device page.
+/// A battery reading, for printers that have one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Battery {
+    pub percent: u8,
+    pub charging: bool,
+}
+
+/// A snapshot of the printer's reported status, for the device page. Which fields carry a
+/// reading depends on the model: a mains-powered printer has no `battery`, and one without an
+/// RFID reader reports no `label` or `paper`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Diagnostics {
+    pub model: PrinterModel,
     pub readiness: String,
     pub health: Health,
     /// Detected label size in millimetres (`width`, `length`), if the printer read a tag.
@@ -136,8 +155,7 @@ pub struct Diagnostics {
     /// The paper type, known only when the printer read a tag — the status frame reports it
     /// as zero (which decodes as `Continuous`) when it has nothing to report.
     pub paper: Option<String>,
-    pub battery_percent: u8,
-    pub charging: bool,
+    pub battery: Option<Battery>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -207,6 +225,9 @@ pub struct AppState {
     /// runs for a fixed window, with no completion callback on the Rust side).
     pub scan_ticks: Signal<u8>,
     pub connection: Signal<ConnectionState>,
+    /// The model of the printer currently in play — the connected one, or the last one
+    /// selected. Every geometry decision (imageable area, render grid, print job) reads it.
+    pub model: Signal<PrinterModel>,
     pub diagnostics: Signal<Option<Diagnostics>>,
     pub preview: Signal<Option<String>>,
     pub bitmap: Signal<Option<Vec<u8>>>,

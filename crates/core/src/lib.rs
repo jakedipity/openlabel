@@ -4,28 +4,32 @@
 //! ([`nelko_p21_graphics`]) crates to a platform-supplied Bluetooth transport and
 //! exposes a small surface the UI layer drives:
 //!
-//! - [`render_svg`] turns an SVG string into the printer's fixed packed bitmap plus
-//!   a human-viewable preview PNG.
+//! - [`render_svg`] turns an SVG string into a printer-ready packed bitmap plus a
+//!   human-viewable preview PNG.
 //! - [`print_label`], [`fetch_status`], [`fetch_battery`] speak to a printer over any
 //!   [`BtTransport`] (the Android JNI bridge implements one; tests use an in-memory one).
 //!
-//! The printer target geometry is fixed by upstream: a 96 x 284 dot label
-//! (`LABEL_WIDTH_DOTS` x `LABEL_HEIGHT_DOTS`), packed to [`BITMAP_LEN`] bytes.
+//! Target geometry is per-printer, not global: [`PrinterModel`] resolves a design's canvas to
+//! the dot grid the connected head expects. The Nelko P21 always images one fixed 96 x 284 dot
+//! frame; the Phomemo D530 Pro sizes its raster from the label stock.
 
+mod model;
 mod render;
 mod transport;
 
 #[cfg(target_os = "android")]
 pub mod android;
 
+pub use model::{PrintJob, PrinterModel};
 pub use render::{render_svg, RenderedLabel};
 pub use transport::{BridgeTransport, BtTransport};
 
 pub use nelko_p21_rs::pixels::{BITMAP_LEN, LABEL_HEIGHT_DOTS, LABEL_WIDTH_DOTS};
 pub use nelko_p21_rs::{
-    BatteryData, PaperColor, PaperType, PrintOptions, PrinterStatus, ReadinessStatus,
+    BatteryData, PaperColor, PaperType, PrintOptions, PrinterStatus, ReadinessStatus, Target,
 };
 
+use nelko_p21_rs::d530::{Layout, PhomemoD530};
 use nelko_p21_rs::{NelkoP21, Printer};
 
 /// A paired printer visible to the app.
@@ -51,8 +55,8 @@ pub enum Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
-/// Default runtime print options: mid-range density, a single copy, and the P21's
-/// standard 5 mm label gap. Density (1-15), copies, and gap are the runtime knobs.
+/// Default runtime print options: mid-range density, a single copy, and a 5 mm label gap.
+/// Density (1-15), copies, and gap are the runtime knobs.
 #[must_use]
 pub fn default_print_options() -> PrintOptions {
     PrintOptions {
@@ -63,58 +67,82 @@ pub fn default_print_options() -> PrintOptions {
     }
 }
 
-/// The P21 print head's fixed resolution in dots per millimetre (203 DPI).
-const DOTS_PER_MM: f32 = 203.0 / 25.4;
-
-/// The print head's imageable area in millimetres, `(width, height)`, derived from its
-/// fixed dot grid ([`LABEL_WIDTH_DOTS`] x [`LABEL_HEIGHT_DOTS`]) and resolution. The printer
-/// accepts label stock larger than this, so the design layer treats it as the true printable
-/// area rather than the label's nominal size.
+/// The print head's imageable area in millimetres, `(width, height)`. A printer accepts label
+/// stock larger than this, so the design layer treats it as the true printable area rather
+/// than the label's nominal size.
 #[must_use]
-#[allow(clippy::cast_precision_loss)]
-pub fn imageable_mm() -> (f32, f32) {
-    (
-        LABEL_WIDTH_DOTS as f32 / DOTS_PER_MM,
-        LABEL_HEIGHT_DOTS as f32 / DOTS_PER_MM,
-    )
+pub fn imageable_mm(model: PrinterModel) -> (f32, f32) {
+    model.imageable_mm()
+}
+
+fn open<T: BtTransport + 'static>(job: PrintJob, transport: T) -> Box<dyn Printer> {
+    let transport = BridgeTransport::new(transport);
+    match job.model {
+        PrinterModel::NelkoP21 => Box::new(NelkoP21::new(transport)),
+        PrinterModel::PhomemoD530Pro => Box::new(PhomemoD530::new(
+            transport,
+            Layout {
+                label_mm: job.label_mm,
+                target: job.target,
+            },
+        )),
+    }
 }
 
 /// Prints a rendered `bitmap` over `transport`, returning the printer's post-print status.
 ///
 /// # Errors
-/// Returns [`Error::InvalidBitmap`] if `bitmap` is not [`BITMAP_LEN`] bytes, or a
-/// transport/protocol error if the exchange fails or the response can't be parsed.
-pub fn print_label<T: BtTransport>(
+/// Returns [`Error::InvalidBitmap`] if `bitmap` is not `job.target.len()` bytes — the payload
+/// must have been packed to the same grid the job names — or a transport/protocol error if the
+/// exchange fails or the response can't be parsed.
+pub fn print_label<T: BtTransport + 'static>(
     transport: T,
+    job: PrintJob,
     bitmap: &[u8],
     options: &PrintOptions,
 ) -> Result<PrinterStatus> {
-    if bitmap.len() != BITMAP_LEN {
+    let expected = job.target.len();
+    if bitmap.len() != expected {
         return Err(Error::InvalidBitmap {
-            expected: BITMAP_LEN,
+            expected,
             actual: bitmap.len(),
         });
     }
-    let mut printer = NelkoP21::new(BridgeTransport::new(transport));
-    Ok(printer.print_bitmap(bitmap, options)?)
+    Ok(open(job, transport).print_bitmap(bitmap, options)?)
 }
 
 /// Fetches the printer's status.
 ///
 /// # Errors
 /// Returns an error if the transport fails or the response can't be parsed.
-pub fn fetch_status<T: BtTransport>(transport: T) -> Result<PrinterStatus> {
-    let mut printer = NelkoP21::new(BridgeTransport::new(transport));
-    Ok(printer.status()?)
+pub fn fetch_status<T: BtTransport + 'static>(
+    transport: T,
+    model: PrinterModel,
+) -> Result<PrinterStatus> {
+    open(status_job(model), transport)
+        .status()
+        .map_err(Error::from)
 }
 
 /// Fetches the printer's battery reading.
 ///
 /// # Errors
-/// Returns an error if the transport fails or the response can't be parsed.
-pub fn fetch_battery<T: BtTransport>(transport: T) -> Result<BatteryData> {
-    let mut printer = NelkoP21::new(BridgeTransport::new(transport));
-    Ok(printer.battery()?)
+/// Returns [`nelko_p21_rs::Error::Unsupported`] for a mains-powered printer (see
+/// [`PrinterModel::has_battery`]), or an error if the transport fails or the response can't be
+/// parsed.
+pub fn fetch_battery<T: BtTransport + 'static>(
+    transport: T,
+    model: PrinterModel,
+) -> Result<BatteryData> {
+    open(status_job(model), transport)
+        .battery()
+        .map_err(Error::from)
+}
+
+/// A placeholder job for the status-only exchanges, which send no raster and so need no real
+/// label geometry.
+fn status_job(model: PrinterModel) -> PrintJob {
+    PrintJob::new(model, (0.0, 0.0), (0.0, 0.0))
 }
 
 #[cfg(test)]
@@ -174,6 +202,16 @@ mod tests {
             .collect()
     }
 
+    /// The P21 job every P21 test prints: the geometry is inert, since the P21 images its
+    /// one fixed frame regardless of what the label is.
+    fn p21_job() -> PrintJob {
+        PrintJob::new(PrinterModel::NelkoP21, (14.0, 40.0), (12.0, 35.5))
+    }
+
+    fn d530_job() -> PrintJob {
+        PrintJob::new(PrinterModel::PhomemoD530Pro, (101.6, 152.4), (101.6, 152.4))
+    }
+
     fn contains(haystack: &[u8], needle: &[u8]) -> bool {
         haystack
             .windows(needle.len())
@@ -193,7 +231,7 @@ mod tests {
         let transport = ScriptedTransport::new(status_frame());
         let handle = transport.clone();
 
-        let status = fetch_status(transport).unwrap();
+        let status = fetch_status(transport, PrinterModel::NelkoP21).unwrap();
 
         assert_eq!(&*handle.written.borrow(), b"\x1b!o\r\n");
         assert_eq!(status.readiness, nelko_p21_rs::ReadinessStatus::Busy);
@@ -207,7 +245,7 @@ mod tests {
         let handle = transport.clone();
         let bitmap = vec![0xff_u8; BITMAP_LEN];
 
-        let status = print_label(transport, &bitmap, &default_print_options()).unwrap();
+        let status = print_label(transport, p21_job(), &bitmap, &default_print_options()).unwrap();
         let written = handle.written.borrow();
 
         assert!(contains(&written, b"SIZE 14.0 mm,40.0 mm"));
@@ -231,7 +269,7 @@ mod tests {
             gap_offset_mm: 0.0,
         };
 
-        print_label(transport, &bitmap, &options).unwrap();
+        print_label(transport, p21_job(), &bitmap, &options).unwrap();
         let written = handle.written.borrow();
 
         // Density is clamped to 1..=15.
@@ -251,7 +289,7 @@ mod tests {
             gap_offset_mm: 0.0,
         };
 
-        print_label(transport, &bitmap, &options).unwrap();
+        print_label(transport, p21_job(), &bitmap, &options).unwrap();
         let written = handle.written.borrow();
 
         assert!(contains(&written, b"GAP 3.0 mm,0.0 mm"));
@@ -269,7 +307,7 @@ mod tests {
             gap_offset_mm: 3.0,
         };
 
-        print_label(transport, &bitmap, &options).unwrap();
+        print_label(transport, p21_job(), &bitmap, &options).unwrap();
         let written = handle.written.borrow();
 
         assert!(contains(&written, b"GAP 8.0 mm,3.0 mm"));
@@ -281,7 +319,8 @@ mod tests {
         let handle = transport.clone();
         let bitmap = vec![0xff_u8; BITMAP_LEN - 1];
 
-        let error = print_label(transport, &bitmap, &default_print_options()).unwrap_err();
+        let error =
+            print_label(transport, p21_job(), &bitmap, &default_print_options()).unwrap_err();
 
         assert!(matches!(
             error,
@@ -289,6 +328,82 @@ mod tests {
                 expected: BITMAP_LEN,
                 actual,
             } if actual == BITMAP_LEN - 1
+        ));
+        assert!(handle.written.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_d530_print_emits_the_label_geometry_rather_than_the_p21_frame() {
+        let job = d530_job();
+        let transport = ScriptedTransport::new(vec![0x00]);
+        let handle = transport.clone();
+        let bitmap = vec![0xff_u8; job.target.len()];
+
+        print_label(transport, job, &bitmap, &default_print_options()).unwrap();
+        let written = handle.written.borrow();
+
+        assert!(contains(&written, b"SIZE 101.6 mm,152.4 mm"));
+        assert!(contains(&written, b"BITMAP 0,0,150,1800,0,"));
+        assert!(contains(&written, &bitmap));
+        assert!(!contains(&written, b"SIZE 14.0 mm,40.0 mm"));
+    }
+
+    #[test]
+    fn a_d530_probes_with_one_command_not_the_p21_rfid_frame() {
+        let transport = ScriptedTransport::new(vec![0x04]);
+        let handle = transport.clone();
+
+        let status = fetch_status(transport, PrinterModel::PhomemoD530Pro).unwrap();
+
+        assert_eq!(&*handle.written.borrow(), b"\x1b!?\r\n");
+        assert_eq!(status.readiness, ReadinessStatus::OutOfPaper);
+    }
+
+    /// The reply a D530 Pro actually sends for a status poll it does not implement. Connecting
+    /// must survive it — treating it as a failure is what left the printer unreachable.
+    #[test]
+    fn a_d530_that_refuses_status_still_connects() {
+        let status = fetch_status(
+            ScriptedTransport::new(b"Cmd error:\x1b!?\r\n".to_vec()),
+            PrinterModel::PhomemoD530Pro,
+        )
+        .expect("a refused status query is not a connection failure");
+
+        assert_eq!(status.readiness, ReadinessStatus::NotReported);
+    }
+
+    #[test]
+    fn a_d530_battery_read_reports_unsupported_without_sending_anything() {
+        let transport = ScriptedTransport::new(Vec::new());
+        let handle = transport.clone();
+
+        let error = fetch_battery(transport, PrinterModel::PhomemoD530Pro).unwrap_err();
+
+        assert!(matches!(
+            error,
+            Error::Protocol(nelko_p21_rs::Error::Unsupported { .. })
+        ));
+        assert!(handle.written.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_payload_packed_for_the_wrong_printer_is_rejected() {
+        let job = d530_job();
+        let transport = ScriptedTransport::new(vec![0x00]);
+        let handle = transport.clone();
+
+        let error = print_label(
+            transport,
+            job,
+            &vec![0xff; BITMAP_LEN],
+            &default_print_options(),
+        )
+        .unwrap_err();
+
+        assert!(matches!(
+            error,
+            Error::InvalidBitmap { expected, actual }
+                if expected == job.target.len() && actual == BITMAP_LEN
         ));
         assert!(handle.written.borrow().is_empty());
     }

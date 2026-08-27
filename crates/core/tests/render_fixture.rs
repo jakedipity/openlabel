@@ -9,7 +9,12 @@
 
 use std::path::PathBuf;
 
-use openlabel_core::{render_svg, BITMAP_LEN};
+use openlabel_core::{render_svg, PrinterModel, BITMAP_LEN};
+
+/// The P21's fixed frame — the geometry these fixtures were authored against.
+fn p21_target() -> openlabel_core::Target {
+    PrinterModel::NelkoP21.target_for((12.0, 35.5))
+}
 
 fn asset(relative: &str) -> PathBuf {
     // CARGO_MANIFEST_DIR is crates/core; the app assets live at the repo root.
@@ -55,7 +60,8 @@ fn decode_preview(png_bytes: &[u8]) -> Gray {
 
 #[test]
 fn sample_svg_renders_to_the_fixed_label() {
-    let label = render_svg(&sample_svg(), Some(&asset("assets/fonts"))).expect("render");
+    let label =
+        render_svg(&sample_svg(), p21_target(), Some(&asset("assets/fonts"))).expect("render");
 
     assert_eq!(label.bitmap.len(), BITMAP_LEN);
     assert_eq!(&label.preview_png[..8], b"\x89PNG\r\n\x1a\n");
@@ -64,14 +70,16 @@ fn sample_svg_renders_to_the_fixed_label() {
 
 #[test]
 fn preview_is_96x284_portrait() {
-    let label = render_svg(&sample_svg(), Some(&asset("assets/fonts"))).expect("render");
+    let label =
+        render_svg(&sample_svg(), p21_target(), Some(&asset("assets/fonts"))).expect("render");
     let gray = decode_preview(&label.preview_png);
     assert_eq!((gray.width, gray.height), (96, 284));
 }
 
 #[test]
 fn border_is_present_on_all_four_edges() {
-    let label = render_svg(&sample_svg(), Some(&asset("assets/fonts"))).expect("render");
+    let label =
+        render_svg(&sample_svg(), p21_target(), Some(&asset("assets/fonts"))).expect("render");
     let gray = decode_preview(&label.preview_png);
     let (w, h) = (gray.width, gray.height);
 
@@ -83,7 +91,8 @@ fn border_is_present_on_all_four_edges() {
 
 #[test]
 fn interior_text_renders_and_is_horizontally_centered() {
-    let label = render_svg(&sample_svg(), Some(&asset("assets/fonts"))).expect("render");
+    let label =
+        render_svg(&sample_svg(), p21_target(), Some(&asset("assets/fonts"))).expect("render");
     let gray = decode_preview(&label.preview_png);
     let (w, h) = (gray.width, gray.height);
 
@@ -115,7 +124,7 @@ fn interior_text_renders_and_is_horizontally_centered() {
 #[test]
 fn sample_svg_renders_without_a_font_dir() {
     // Falls back to system fonts; the border alone guarantees ink on all edges.
-    let label = render_svg(&sample_svg(), None).expect("render");
+    let label = render_svg(&sample_svg(), p21_target(), None).expect("render");
     let gray = decode_preview(&label.preview_png);
     assert!(
         gray.region_has_ink((0, gray.width), (0, 6)),
@@ -126,5 +135,5 @@ fn sample_svg_renders_without_a_font_dir() {
 
 #[test]
 fn malformed_svg_surfaces_an_error() {
-    assert!(render_svg("definitely not svg", None).is_err());
+    assert!(render_svg("definitely not svg", p21_target(), None).is_err());
 }

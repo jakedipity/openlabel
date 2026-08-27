@@ -6,8 +6,9 @@
 
 use dioxus::prelude::*;
 use dioxus_icons::lucide::{BatteryCharging, Printer, RefreshCw, Unlink};
+use openlabel_core::PrinterModel;
 
-use crate::state::{AppState, ConnectionState, Diagnostics, Overlay};
+use crate::state::{AppState, Battery, ConnectionState, Diagnostics, Overlay};
 
 /// Radius of the battery ring in its 96×96 viewBox, and the resulting circumference the
 /// charge arc is drawn against.
@@ -29,6 +30,14 @@ pub fn DeviceDetailPage() -> Element {
         .iter()
         .find(|device| device.mac == mac)
         .map_or_else(|| mac.clone(), |device| device.name.clone());
+
+    // Before a connection the model is whatever the advertised name implies; once connected
+    // it is what the printer answered as.
+    let model = if connection.connected_mac() == Some(mac.as_str()) {
+        *state.model.read()
+    } else {
+        PrinterModel::from_device_name(&name)
+    };
 
     let is_connected = connection.connected_mac() == Some(mac.as_str());
     let is_connecting = matches!(&connection, ConnectionState::Connecting(pending) if *pending == mac);
@@ -58,6 +67,7 @@ pub fn DeviceDetailPage() -> Element {
                     }
                     div {
                         div { class: "device-hero-name", "{name}" }
+                        div { class: "device-hero-model", "{model.label()}" }
                         div { class: "device-hero-mac", "{mac}" }
                     }
                 }
@@ -71,7 +81,13 @@ pub fn DeviceDetailPage() -> Element {
                     }
                 } else {
                     div { class: "device-empty",
-                        span { class: "muted", "Connect to read this printer's status, battery and label stock." }
+                        span { class: "muted",
+                            if model.has_battery() {
+                                "Connect to read this printer's status, battery and label stock."
+                            } else {
+                                "Connect to read this printer's status."
+                            }
+                        }
                     }
                 }
 
@@ -108,36 +124,10 @@ pub fn DeviceDetailPage() -> Element {
 /// The connected printer's live readings: charge, readiness, and the label stock it detected.
 #[component]
 fn Vitals(data: Diagnostics) -> Element {
-    let percent = data.battery_percent.min(100);
-    let arc = f32::from(percent) / 100.0 * RING_LENGTH;
-    let dash = format!("{arc:.1} {RING_LENGTH:.1}");
-    let stroke = battery_stroke(percent);
-
     rsx! {
-        div { class: "vitals",
-            div { class: "ring",
-                svg { view_box: "0 0 96 96", width: "96", height: "96",
-                    circle {
-                        class: "ring-track", cx: "48", cy: "48", r: "{RING_RADIUS}",
-                        fill: "none", stroke_width: "8",
-                    }
-                    // Rotated so the arc starts at twelve o'clock rather than three.
-                    circle {
-                        class: "ring-value", cx: "48", cy: "48", r: "{RING_RADIUS}",
-                        fill: "none", stroke_width: "8", stroke: "{stroke}",
-                        stroke_linecap: "round", stroke_dasharray: "{dash}",
-                        transform: "rotate(-90 48 48)",
-                    }
-                }
-                div { class: "ring-face",
-                    div { class: "ring-pct", "{percent}" span { class: "ring-unit", "%" } }
-                    div { class: "ring-cap",
-                        if data.charging {
-                            span { class: "ring-bolt", BatteryCharging { size: 13 } }
-                        }
-                        if data.charging { "charging" } else { "battery" }
-                    }
-                }
+        div { class: if data.battery.is_some() { "vitals" } else { "vitals no-battery" },
+            if let Some(battery) = data.battery {
+                BatteryRing { battery }
             }
 
             div { class: "vitals-side",
@@ -145,7 +135,45 @@ fn Vitals(data: Diagnostics) -> Element {
                     div { class: "state-name", "{data.readiness}" }
                     div { class: "state-caption", "{data.health.caption()}" }
                 }
-                Stock { label: data.label, paper: data.paper }
+                if data.model.reads_label_tag() {
+                    Stock { label: data.label, paper: data.paper }
+                }
+            }
+        }
+    }
+}
+
+/// The charge dial, shown only for printers that report one.
+#[component]
+fn BatteryRing(battery: Battery) -> Element {
+    let percent = battery.percent.min(100);
+    let arc = f32::from(percent) / 100.0 * RING_LENGTH;
+    let dash = format!("{arc:.1} {RING_LENGTH:.1}");
+    let stroke = battery_stroke(percent);
+
+    rsx! {
+        div { class: "ring",
+            svg { view_box: "0 0 96 96", width: "96", height: "96",
+                circle {
+                    class: "ring-track", cx: "48", cy: "48", r: "{RING_RADIUS}",
+                    fill: "none", stroke_width: "8",
+                }
+                // Rotated so the arc starts at twelve o'clock rather than three.
+                circle {
+                    class: "ring-value", cx: "48", cy: "48", r: "{RING_RADIUS}",
+                    fill: "none", stroke_width: "8", stroke: "{stroke}",
+                    stroke_linecap: "round", stroke_dasharray: "{dash}",
+                    transform: "rotate(-90 48 48)",
+                }
+            }
+            div { class: "ring-face",
+                div { class: "ring-pct", "{percent}" span { class: "ring-unit", "%" } }
+                div { class: "ring-cap",
+                    if battery.charging {
+                        span { class: "ring-bolt", BatteryCharging { size: 13 } }
+                    }
+                    if battery.charging { "charging" } else { "battery" }
+                }
             }
         }
     }
