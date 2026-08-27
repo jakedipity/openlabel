@@ -209,6 +209,23 @@ pub fn is_bonded(mac: &str) -> Result<bool> {
     .map_err(|error| jni_error("isBonded result", error))
 }
 
+/// Why the bridge last refused or failed a connection, empty when it has nothing to add.
+fn last_connect_error(env: &mut JNIEnv) -> Result<String> {
+    let class = bridge_class(env)?;
+    let result = env
+        .call_static_method(class, "lastConnectError", "()Ljava/lang/String;", &[])
+        .map_err(|error| jni_error("lastConnectError", error))?;
+    let reason: JString = result
+        .l()
+        .map_err(|error| jni_error("lastConnectError result", error))?
+        .into();
+    let value: String = env
+        .get_string(&reason)
+        .map_err(|error| jni_error("lastConnectError string", error))?
+        .into();
+    Ok(value)
+}
+
 /// Opens an RFCOMM socket to the printer at `mac` (SPP UUID, with a channel-1
 /// reflection fallback handled on the Kotlin side). On success returns a
 /// [`BtTransport`] backed by the singleton socket.
@@ -232,7 +249,14 @@ pub fn connect(mac: &str) -> Result<JniTransport> {
     if connected {
         Ok(JniTransport { _private: () })
     } else {
-        Err(Error::Transport(format!("could not connect to {mac}")))
+        // The bridge refuses a device that does not advertise SPP, so the reason is usually
+        // more useful than the failure itself.
+        let reason = last_connect_error(&mut env).unwrap_or_default();
+        if reason.is_empty() {
+            Err(Error::Transport(format!("could not connect to {mac}")))
+        } else {
+            Err(Error::Transport(reason))
+        }
     }
 }
 

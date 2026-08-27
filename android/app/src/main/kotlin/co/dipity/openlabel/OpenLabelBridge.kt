@@ -3,6 +3,7 @@ package co.dipity.openlabel
 import android.Manifest
 import android.app.Activity
 import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothClass
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothSocket
@@ -49,6 +50,9 @@ object OpenLabelBridge {
   private var input: InputStream? = null
   private var output: OutputStream? = null
   private var connectedMac: String? = null
+
+  /** Why the last [connect] failed, for the message the app shows. Cleared on success. */
+  private var lastConnectError: String? = null
 
   /** Guards the socket and its streams. Rust drives connect/write/read/close from
    * background threads, and a print or status exchange must not interleave with another
@@ -101,11 +105,48 @@ object OpenLabelBridge {
   fun listBondedDevices(): Array<String> {
     val adapter = adapter() ?: return emptyArray()
     return try {
-      adapter.bondedDevices.map { "${it.name}\t${it.address}" }.toTypedArray()
+      adapter.bondedDevices
+        .map {
+          Log.i(TAG, "bonded ${it.address}: ${describe(it)}")
+          "${it.name}\t${it.address}"
+        }
+        .toTypedArray()
     } catch (error: SecurityException) {
       Log.w(TAG, "missing BLUETOOTH_CONNECT permission", error)
       emptyArray()
     }
+  }
+
+  /** A device's advertised identity: its Bluetooth class and the services it offers over SDP.
+   * `uuids=unknown` means SDP has not run for it yet, not that it offers nothing. */
+  private fun describe(device: BluetoothDevice): String {
+    val deviceClass = device.bluetoothClass
+    val major =
+      when (deviceClass?.majorDeviceClass) {
+        BluetoothClass.Device.Major.IMAGING -> "IMAGING"
+        BluetoothClass.Device.Major.PERIPHERAL -> "PERIPHERAL"
+        BluetoothClass.Device.Major.AUDIO_VIDEO -> "AUDIO_VIDEO"
+        null -> "none"
+        else -> "other"
+      }
+    val services =
+      device.uuids?.joinToString(",") { it.uuid.toString().substring(4, 8) } ?: "unknown"
+    return "name=${device.name} class=0x%04x major=%s uuids=[%s]".format(
+      deviceClass?.deviceClass ?: 0,
+      major,
+      services,
+    )
+  }
+
+  /** Whether [device] advertises the SPP service this bridge speaks. `null` means SDP has not
+   * yet run, which is answerable — [connect] kicks off a discovery and the next attempt sees
+   * the result — and is reported separately from a device that offers no SPP at all.
+   *
+   * This asks only whether a serial link is possible at all. Plenty of non-printers answer
+   * yes; establishing what the device *is* falls to the protocol handshake after connecting. */
+  private fun advertisesSpp(device: BluetoothDevice): Boolean? {
+    val uuids = device.uuids ?: return null
+    return uuids.any { it.uuid == SPP_UUID }
   }
 
   /** Starts a Bluetooth Classic discovery scan; found devices accumulate in [discovered]
@@ -208,6 +249,21 @@ object OpenLabelBridge {
     return try {
       val device = adapter.getRemoteDevice(mac)
       adapter.cancelDiscovery()
+      Log.i(TAG, "connecting to $mac: ${describe(device)}")
+
+      when (advertisesSpp(device)) {
+        false -> {
+          return fail(mac, "it advertises no serial (SPP) service, so it is not this printer")
+        }
+        // Deliberately transient: the discovery is asynchronous, so failing here is what lets
+        // a retry a second later succeed. Connecting anyway would defeat the gate.
+        null -> {
+          device.fetchUuidsWithSdp()
+          return fail(mac, "its service list is not known yet — try again in a moment")
+        }
+        true -> {}
+      }
+
       val opened =
         try {
           val socket = device.createRfcommSocketToServiceRecord(SPP_UUID)
@@ -228,13 +284,27 @@ object OpenLabelBridge {
       input = opened.inputStream
       output = opened.outputStream
       connectedMac = mac
+      lastConnectError = null
       true
     } catch (error: Exception) {
       Log.e(TAG, "connect failed", error)
       closeLocked()
+      lastConnectError = error.message ?: error.javaClass.simpleName
       false
     }
   }
+
+  /** Records why a connection was refused and reports the failure to [connect]'s caller. */
+  private fun fail(mac: String, reason: String): Boolean {
+    Log.e(TAG, "refusing to connect to $mac: $reason")
+    lastConnectError = reason
+    return false
+  }
+
+  /** Why the last [connect] failed, or an empty string if there is nothing more to say. */
+  @JvmStatic
+  fun lastConnectError(): String = lastConnectError ?: ""
+
 
   /** Writes [bytes] to the printer, returning whether the write succeeded. Returns false
    * (rather than throwing across JNI) when not connected or the write fails. */
@@ -251,6 +321,9 @@ object OpenLabelBridge {
       true
     } catch (error: Exception) {
       Log.e(TAG, "write failed", error)
+      // isConnected keeps reporting true after the peer drops, so connect() would hand this
+      // dead socket back for the life of the process unless it is cleared here.
+      closeLocked()
       false
     }
   }
@@ -297,12 +370,19 @@ object OpenLabelBridge {
       }
       val buffer = ByteArray(ready)
       val read = stream.read(buffer, 0, ready)
-      if (read <= 0) return ByteArray(0)
+      if (read < 0) {
+        // Returns empty like a timeout does, but means the opposite: the peer closed.
+        Log.w(TAG, "RX: end of stream, dropping the socket")
+        closeLocked()
+        return ByteArray(0)
+      }
+      if (read == 0) return ByteArray(0)
       val received = buffer.copyOf(read)
       Log.i(TAG, "RX(${read}B): ${received.joinToString(" ") { "%02x".format(it) }}")
       return received
     } catch (error: Exception) {
       Log.e(TAG, "read failed", error)
+      closeLocked()
       return ByteArray(0)
     }
   }

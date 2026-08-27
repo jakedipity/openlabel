@@ -10,9 +10,9 @@ use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-use openlabel_core::DeviceInfo;
+use openlabel_core::{DeviceInfo, PrintJob, PrinterModel};
 
-use crate::state::Diagnostics;
+use crate::state::{Battery, Diagnostics};
 
 /// Result of a background operation, applied to [`crate::state::AppState`] in arrival
 /// order by the root poll loop.
@@ -59,9 +59,9 @@ pub fn drain_events() -> Vec<OpEvent> {
 /// Opens (or reuses) the persistent connection to `mac` on a background thread and reads the
 /// printer's status. The read doubles as proof the device speaks the printer protocol: one
 /// that is not a printer fails here rather than reporting a connection.
-pub fn start_connect(mac: String) {
+pub fn start_connect(mac: String, model: PrinterModel) {
     std::thread::spawn(move || {
-        push(match connect_and_diagnostics(&mac) {
+        push(match connect_and_diagnostics(&mac, model) {
             Ok(diagnostics) => OpEvent::Connected { mac, diagnostics },
             Err(error) => OpEvent::ConnectFailed(error.to_string()),
         });
@@ -69,9 +69,9 @@ pub fn start_connect(mac: String) {
 }
 
 /// Fetches printer status and battery on a background thread.
-pub fn start_diagnostics(mac: String) {
+pub fn start_diagnostics(mac: String, model: PrinterModel) {
     std::thread::spawn(move || {
-        push(match connect_and_diagnostics(&mac) {
+        push(match connect_and_diagnostics(&mac, model) {
             Ok(diagnostics) => OpEvent::Diagnostics(diagnostics),
             Err(error) => OpEvent::DiagnosticsFailed(error.to_string()),
         });
@@ -79,9 +79,14 @@ pub fn start_diagnostics(mac: String) {
 }
 
 /// Renders + prints `bitmap` to `mac` on a background thread with the given options.
-pub fn start_print(mac: String, bitmap: Vec<u8>, options: openlabel_core::PrintOptions) {
+pub fn start_print(
+    mac: String,
+    job: PrintJob,
+    bitmap: Vec<u8>,
+    options: openlabel_core::PrintOptions,
+) {
     std::thread::spawn(move || {
-        push(match connect_and_print(&mac, &bitmap, &options) {
+        push(match connect_and_print(&mac, job, &bitmap, &options) {
             Ok(()) => OpEvent::Printed,
             Err(error) => OpEvent::PrintFailed(error.to_string()),
         });
@@ -91,10 +96,15 @@ pub fn start_print(mac: String, bitmap: Vec<u8>, options: openlabel_core::PrintO
 /// Rasterizes a composed label SVG on a background thread so the potentially slow render
 /// never blocks the UI coordinator loop. `generation` tags the result so a stale render
 /// can be discarded.
-pub fn start_render_svg(generation: u64, svg: String, font_dir: Option<PathBuf>) {
+pub fn start_render_svg(
+    generation: u64,
+    svg: String,
+    target: openlabel_core::Target,
+    font_dir: Option<PathBuf>,
+) {
     std::thread::spawn(move || {
         push(
-            match openlabel_core::render_svg(&svg, font_dir.as_deref()) {
+            match openlabel_core::render_svg(&svg, target, font_dir.as_deref()) {
                 Ok(label) => OpEvent::LabelRendered {
                     generation,
                     preview_png: label.preview_png,
@@ -110,9 +120,9 @@ pub fn start_render_svg(generation: u64, svg: String, font_dir: Option<PathBuf>)
 /// needed, then connects and confirms it speaks the printer protocol. Reports the same
 /// [`OpEvent::Connected`] as any other connection, so a device only becomes a printer here by
 /// answering.
-pub fn start_add_printer(mac: String) {
+pub fn start_add_printer(mac: String, model: PrinterModel) {
     std::thread::spawn(move || {
-        push(match add_printer(&mac) {
+        push(match add_printer(&mac, model) {
             Ok(diagnostics) => OpEvent::Connected { mac, diagnostics },
             Err(error) => OpEvent::AddPrinterFailed(error.to_string()),
         });
@@ -123,7 +133,7 @@ pub fn start_add_printer(mac: String) {
 mod imp {
     use std::time::Duration;
 
-    use super::{DeviceInfo, Diagnostics, PathBuf};
+    use super::{DeviceInfo, Diagnostics, PathBuf, PrintJob, PrinterModel};
     use openlabel_core::{android, Error};
 
     pub fn cache_base() -> PathBuf {
@@ -162,7 +172,10 @@ mod imp {
     /// prompt the user has to accept.
     const BOND_ATTEMPTS: u32 = 120;
 
-    pub(super) fn add_printer(mac: &str) -> openlabel_core::Result<Diagnostics> {
+    pub(super) fn add_printer(
+        mac: &str,
+        model: PrinterModel,
+    ) -> openlabel_core::Result<Diagnostics> {
         match android::pair(mac)? {
             android::Bond::Bonded => {}
             android::Bond::Bonding => await_bond(mac)?,
@@ -170,7 +183,7 @@ mod imp {
                 return Err(Error::Transport("could not start pairing".to_owned()));
             }
         }
-        connect_and_diagnostics(mac)
+        connect_and_diagnostics(mac, model)
     }
 
     /// Blocks until `mac` reports as bonded, giving up once the polls are exhausted.
@@ -186,45 +199,59 @@ mod imp {
 
     /// Opens the RFCOMM socket and reads status and battery over it. The socket alone says
     /// nothing about what the device is — the exchange is what identifies a printer.
-    pub(super) fn connect_and_diagnostics(mac: &str) -> openlabel_core::Result<Diagnostics> {
-        let status = openlabel_core::fetch_status(android::connect(mac)?)?;
-        let battery = openlabel_core::fetch_battery(android::connect(mac)?)?;
-        Ok(super::diagnostics_from(&status, &battery))
+    pub(super) fn connect_and_diagnostics(
+        mac: &str,
+        model: PrinterModel,
+    ) -> openlabel_core::Result<Diagnostics> {
+        let status = openlabel_core::fetch_status(android::connect(mac)?, model)?;
+        // A model without a battery has no command to ask; skipping the exchange is what
+        // keeps a mains-powered printer from failing the connect handshake outright.
+        let battery = if model.has_battery() {
+            Some(openlabel_core::fetch_battery(
+                android::connect(mac)?,
+                model,
+            )?)
+        } else {
+            None
+        };
+        Ok(super::diagnostics_from(model, &status, battery.as_ref()))
     }
 
     pub(super) fn connect_and_print(
         mac: &str,
+        job: PrintJob,
         bitmap: &[u8],
         options: &openlabel_core::PrintOptions,
     ) -> openlabel_core::Result<()> {
         let transport = android::connect(mac)?;
-        openlabel_core::print_label(transport, bitmap, options)?;
+        openlabel_core::print_label(transport, job, bitmap, options)?;
         Ok(())
     }
 }
 
 #[cfg(target_os = "android")]
 fn diagnostics_from(
+    model: PrinterModel,
     status: &openlabel_core::PrinterStatus,
-    battery: &openlabel_core::BatteryData,
+    battery: Option<&openlabel_core::BatteryData>,
 ) -> Diagnostics {
+    let has_stock_reading = model.reads_label_tag() && status.has_readable_label();
     Diagnostics {
+        model,
         readiness: status.readiness.to_string(),
         health: status.readiness.into(),
-        label: status
-            .has_readable_label()
-            .then_some((status.label_width_mm, status.label_length_mm)),
-        paper: status
-            .has_readable_label()
-            .then(|| status.paper_type.to_string()),
-        battery_percent: battery.battery_level_percent,
-        charging: battery.charging,
+        label: has_stock_reading.then_some((status.label_width_mm, status.label_length_mm)),
+        paper: has_stock_reading.then(|| status.paper_type.to_string()),
+        battery: battery.map(|battery| Battery {
+            percent: battery.battery_level_percent,
+            charging: battery.charging,
+        }),
     }
 }
 
 #[cfg(not(target_os = "android"))]
 mod imp {
-    use super::{DeviceInfo, Diagnostics, Mutex, PathBuf};
+    use super::{Battery, DeviceInfo, Diagnostics, Mutex, PathBuf, PrintJob, PrinterModel};
 
     static PICK_PENDING: Mutex<bool> = Mutex::new(false);
 
@@ -263,7 +290,10 @@ mod imp {
         }
     }
 
-    pub(super) fn add_printer(_mac: &str) -> openlabel_core::Result<Diagnostics> {
+    pub(super) fn add_printer(
+        _mac: &str,
+        _model: PrinterModel,
+    ) -> openlabel_core::Result<Diagnostics> {
         Err(openlabel_core::Error::Transport(
             "pairing requires a physical device".to_owned(),
         ))
@@ -272,19 +302,26 @@ mod imp {
     /// Sample data so the device page renders fully in the host preview loop. This host stub
     /// mirrors the fallible Android signature but can't fail.
     #[allow(clippy::unnecessary_wraps)]
-    pub(super) fn connect_and_diagnostics(_mac: &str) -> openlabel_core::Result<Diagnostics> {
+    pub(super) fn connect_and_diagnostics(
+        _mac: &str,
+        model: PrinterModel,
+    ) -> openlabel_core::Result<Diagnostics> {
         Ok(Diagnostics {
+            model,
             readiness: "Ready (preview)".to_owned(),
             health: openlabel_core::ReadinessStatus::Ready.into(),
-            label: Some((14, 40)),
-            paper: Some("Gapped".to_owned()),
-            battery_percent: 76,
-            charging: false,
+            label: model.reads_label_tag().then_some((14, 40)),
+            paper: model.reads_label_tag().then(|| "Gapped".to_owned()),
+            battery: model.has_battery().then_some(Battery {
+                percent: 76,
+                charging: false,
+            }),
         })
     }
 
     pub(super) fn connect_and_print(
         _mac: &str,
+        _job: PrintJob,
         _bitmap: &[u8],
         _options: &openlabel_core::PrintOptions,
     ) -> openlabel_core::Result<()> {

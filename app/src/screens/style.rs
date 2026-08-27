@@ -94,6 +94,8 @@ h2 { color: #111827; }
 .device-status .dot.ok { box-shadow: 0 0 0 3px rgba(16,185,129,0.22); }
 .device-hero-name { position: relative; z-index: 1; font-size: 23px; font-weight: 700;
   letter-spacing: -0.02em; line-height: 1.15; }
+.device-hero-model { position: relative; z-index: 1; margin-top: 4px; font-size: 12px;
+  font-weight: 650; letter-spacing: 0.01em; color: #cbd5e1; }
 .device-hero-mac { position: relative; z-index: 1; margin-top: 3px; font-size: 12px;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: 0.09em;
   color: #94a3b8; }
@@ -103,6 +105,8 @@ h2 { color: #111827; }
 
 .vitals { display: flex; align-items: stretch; gap: 14px; padding: 16px; border-radius: 16px;
   background: #fff; border: 1px solid #e5e7eb; }
+/* A printer with no battery drops the charge dial; its readiness tile takes the full row. */
+.vitals.no-battery { padding: 14px 16px; }
 .ring { position: relative; flex: none; width: 96px; height: 96px; }
 .ring-track { stroke: #eceef1; }
 .ring-value { transition: stroke-dasharray 0.5s ease; }
@@ -120,6 +124,7 @@ h2 { color: #111827; }
 .state-tile.ready { background: #ecfdf5; border-color: #a7f3d0; color: #065f46; }
 .state-tile.busy { background: #eff6ff; border-color: #bfdbfe; color: #1e40af; }
 .state-tile.warn { background: #fff7ed; border-color: #fed7aa; color: #9a3412; }
+.state-tile.muted { background: #f6f7f9; border-color: #e5e7eb; color: #6b7280; }
 .state-name { font-size: 15px; font-weight: 650; }
 .state-caption { font-size: 11px; font-weight: 600; opacity: 0.75; }
 

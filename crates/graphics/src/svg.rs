@@ -32,6 +32,10 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub struct SvgOptions {
   pub scale_mode: ScaleMode,
   pub font_dir: Option<PathBuf>,
+  /// The dot grid to rasterize onto. Defaults to the P21's fixed 96 x 284 frame; a printer
+  /// whose geometry follows the label stock supplies its own.
+  pub width_dots: usize,
+  pub height_dots: usize,
 }
 
 impl Default for SvgOptions {
@@ -39,6 +43,8 @@ impl Default for SvgOptions {
     Self {
       scale_mode: ScaleMode::Exact,
       font_dir: None,
+      width_dots: LABEL_WIDTH_DOTS,
+      height_dots: LABEL_HEIGHT_DOTS,
     }
   }
 }
@@ -78,8 +84,8 @@ pub fn render(svg: &str, options: &SvgOptions) -> Result<Vec<u8>> {
   let svg_size = tree.size();
   let svg_width = svg_size.width().round() as u32;
   let svg_height = svg_size.height().round() as u32;
-  let target_width = LABEL_WIDTH_DOTS as u32;
-  let target_height = LABEL_HEIGHT_DOTS as u32;
+  let target_width = options.width_dots.max(1) as u32;
+  let target_height = options.height_dots.max(1) as u32;
 
   if options.scale_mode == ScaleMode::Exact
     && (svg_width != target_width || svg_height != target_height)
@@ -97,7 +103,11 @@ pub fn render(svg: &str, options: &SvgOptions) -> Result<Vec<u8>> {
   pixmap.fill(tiny_skia::Color::WHITE);
   resvg::render(
     &tree,
-    transform_for(options.scale_mode, svg_width, svg_height),
+    transform_for(
+      options.scale_mode,
+      (svg_width, svg_height),
+      (target_width, target_height),
+    ),
     &mut pixmap.as_mut(),
   );
 
@@ -115,9 +125,20 @@ fn usvg_options(svg_options: &SvgOptions) -> Result<usvg::Options<'static>> {
       fontdb.load_fonts_dir(font_dir);
     }
     fontdb.load_system_fonts();
-    options.font_family = select_font_family(fontdb)
-      .unwrap_or("sans-serif")
-      .to_string();
+    let family = select_font_family(fontdb).unwrap_or("sans-serif");
+
+    // usvg drops a text node outright when no family in its list resolves, and the list it
+    // tries ends with the *generic* serif family. fontdb resolves the generics through these
+    // five names, which default to "Times New Roman", "Arial" and friends — fonts that need
+    // not exist. Pointing them at a face that is loaded is what makes an SVG naming an
+    // unavailable font fall back instead of silently losing its text.
+    fontdb.set_serif_family(family);
+    fontdb.set_sans_serif_family(family);
+    fontdb.set_cursive_family(family);
+    fontdb.set_fantasy_family(family);
+    fontdb.set_monospace_family(family);
+
+    options.font_family = family.to_string();
   }
   Ok(options)
 }
@@ -148,11 +169,15 @@ fn select_font_family(fontdb: &fontdb::Database) -> Option<&'static str> {
   None
 }
 
-fn transform_for(scale_mode: ScaleMode, svg_width: u32, svg_height: u32) -> Transform {
-  let target_width = LABEL_WIDTH_DOTS as f32;
-  let target_height = LABEL_HEIGHT_DOTS as f32;
-  let svg_width = svg_width.max(1) as f32;
-  let svg_height = svg_height.max(1) as f32;
+fn transform_for(
+  scale_mode: ScaleMode,
+  svg_size: (u32, u32),
+  target_size: (u32, u32),
+) -> Transform {
+  let target_width = target_size.0 as f32;
+  let target_height = target_size.1 as f32;
+  let svg_width = svg_size.0.max(1) as f32;
+  let svg_height = svg_size.1.max(1) as f32;
 
   match scale_mode {
     ScaleMode::Exact => Transform::identity(),
@@ -200,6 +225,35 @@ mod tests {
   use super::*;
   use crate::{LABEL_HEIGHT_DOTS, LABEL_WIDTH_DOTS};
 
+  /// usvg ends its family search with the generic serif family and drops the text node if
+  /// even that misses. fontdb's generic defaults name fonts ("Times New Roman", "Arial") that
+  /// are absent on Android, where the bundled faces are all that load — so every generic must
+  /// resolve to something present or an SVG naming an unavailable font loses its text.
+  #[test]
+  fn generic_font_families_resolve_to_an_installed_face() {
+    let options = usvg_options(&SvgOptions::default()).unwrap();
+    let fontdb = &options.fontdb;
+
+    for generic in [
+      fontdb::Family::Serif,
+      fontdb::Family::SansSerif,
+      fontdb::Family::Cursive,
+      fontdb::Family::Fantasy,
+      fontdb::Family::Monospace,
+    ] {
+      let query = fontdb::Query {
+        families: &[generic],
+        weight: fontdb::Weight::NORMAL,
+        stretch: fontdb::Stretch::Normal,
+        style: fontdb::Style::Normal,
+      };
+      assert!(
+        fontdb.query(&query).is_some(),
+        "{generic:?} resolves to no loaded face"
+      );
+    }
+  }
+
   #[test]
   fn replaces_template_variables_with_escaped_values() {
     let mut variables = BTreeMap::new();
@@ -235,11 +289,41 @@ mod tests {
       &minimal_svg(10, 10),
       &SvgOptions {
         scale_mode: ScaleMode::Fit,
-        font_dir: None,
+        ..SvgOptions::default()
       },
     )
     .unwrap();
     assert_eq!(pixels.len(), LABEL_WIDTH_DOTS * LABEL_HEIGHT_DOTS);
+  }
+
+  #[test]
+  fn a_wide_target_renders_at_the_requested_dot_grid() {
+    let options = SvgOptions {
+      scale_mode: ScaleMode::Fit,
+      width_dots: 1200,
+      height_dots: 1800,
+      ..SvgOptions::default()
+    };
+    let pixels = render(&minimal_svg(1200, 1800), &options).unwrap();
+    assert_eq!(pixels.len(), 1200 * 1800);
+  }
+
+  #[test]
+  fn exact_mode_measures_against_the_configured_target() {
+    let options = SvgOptions {
+      width_dots: 1200,
+      height_dots: 1800,
+      ..SvgOptions::default()
+    };
+    assert!(render(&minimal_svg(1200, 1800), &options).is_ok());
+    assert!(matches!(
+      render(&minimal_svg(96, 284), &options).unwrap_err(),
+      Error::InvalidSvgDimensions {
+        expected_width: 1200,
+        expected_height: 1800,
+        ..
+      }
+    ));
   }
 
   /// The output is row-major portrait (`LABEL_WIDTH_DOTS` across, `LABEL_HEIGHT_DOTS`
@@ -257,7 +341,10 @@ mod tests {
         .all(|pixel| *pixel < 128)
     };
     assert!(ink_in(10), "top rows should be black");
-    assert!(!ink_in(LABEL_HEIGHT_DOTS - 10), "bottom rows should be white");
+    assert!(
+      !ink_in(LABEL_HEIGHT_DOTS - 10),
+      "bottom rows should be white"
+    );
   }
 
   fn minimal_svg(width: u32, height: u32) -> String {

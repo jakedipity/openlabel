@@ -6,13 +6,20 @@ OpenLabel is a clean, local, no-account app for Bluetooth label printers. No acc
 no ads, no cloud, no telemetry — it renders your label on the device and prints over
 Bluetooth.
 
-It's designed to be printer-neutral, but today it supports one device: the
-**Nelko P21**.
+It's designed to be printer-neutral. Today it supports two devices:
+
+| Printer | Resolution | Label geometry |
+| --- | --- | --- |
+| **Nelko P21** | 203 dpi | fixed 14 × 40 mm |
+| **Phomemo D530 Pro** | 300 dpi | label stock up to 108 mm wide × 6 in long |
+
+Both image labels with TSPL. The app picks the model from the name the printer advertises
+over Bluetooth and sizes the render, the print job and the design canvas to that head.
 
 ## Status
 
-Runs on Android and works end-to-end with the Nelko P21. It's early and under active
-development; see [Limitations](#limitations).
+Runs on Android and works end-to-end with the Nelko P21, and prints on the D530 Pro; see
+[Limitations](#limitations) for what is still unconfirmed on the D530.
 
 ## How it's built
 
@@ -30,9 +37,9 @@ preview and the print payload.
 
 - The printer protocol and SVG rendering come from
   [nelko-p21-rs](https://github.com/julienvincent/nelko-p21-rs) (MIT © Julien Vincent).
-  The **protocol** crate is vendored under `crates/protocol` with one small change (a
-  configurable label gap — see its `VENDORED.md`); the **graphics** crate is used
-  unchanged as a pinned git dependency.
+  Both are vendored — the **protocol** crate under `crates/protocol` and the **graphics**
+  crate under `crates/graphics` — with local changes on top, listed in their crate docs
+  and `VENDORED.md` files.
 - The rest is new: `openlabel-core` (rendering + the Bluetooth transport bridge),
   the Dioxus `app`, and the Kotlin `OpenLabelBridge` shim (Bluetooth + file picker).
 
@@ -71,10 +78,16 @@ so you can iterate on the UI and rendering without a phone or printer.
 
 ## Limitations
 
-- **Fixed label size.** The label geometry is the P21's built-in 14 × 40 mm. Other
-  label sizes aren't supported yet.
-- **Generic (non-OEM) label rolls** with a different gap may not register correctly —
-  the printer takes its gap from the OEM roll's RFID tag and ignores software gap
+- **The D530 Pro reports no status over Bluetooth Classic.** Printing works. Both known
+  status protocols were tried against the hardware and refused with `Cmd error:` — TSPL's
+  `<ESC>!?`/`<ESC>!S` polls, and Phomemo's `1F 11` device queries (the ones its app uses
+  for battery, paper and cover on BLE printers). The device page shows "Not reported"
+  rather than a guess, so paper-out and cover-open are invisible on this printer. Changing
+  that needs a BLE transport, not a different command.
+- **Fixed label size on the P21.** Its geometry is the built-in 14 × 40 mm frame
+  regardless of the stock loaded; only the D530 Pro sizes its raster to the label.
+- **Generic (non-OEM) label rolls** with a different gap may not register correctly on
+  the P21 — it takes its gap from the OEM roll's RFID tag and ignores software gap
   settings. OEM-spec rolls work.
 - **Recent Android target** is enabled via a compatibility flag on the Dioxus CLI's
   bundled Android Gradle plugin; a newer toolchain would be cleaner.

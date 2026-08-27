@@ -6,6 +6,8 @@
 //! arithmetic the canvas gestures and scan loop depend on. None of this touches signals or
 //! the Dioxus runtime.
 
+use openlabel_core::PrinterModel;
+
 use crate::editor::{Canvas, Element, Orientation};
 use crate::platform::OpEvent;
 use crate::state::{ConnectionState, Diagnostics, Toast};
@@ -14,6 +16,8 @@ use crate::state::{ConnectionState, Diagnostics, Toast};
 #[derive(Debug, PartialEq)]
 pub enum Effect {
     SetConnection(ConnectionState),
+    /// Adopts the connected printer's model, which every later geometry decision reads.
+    SetModel(PrinterModel),
     /// Records the device at this address as a confirmed printer.
     RememberPrinter(String),
     SetDiagnostics(Option<Diagnostics>),
@@ -34,6 +38,7 @@ pub fn reduce(connection: &ConnectionState, event: OpEvent) -> Vec<Effect> {
     match event {
         OpEvent::Connected { mac, diagnostics } => vec![
             Effect::SetConnection(ConnectionState::Connected(mac.clone())),
+            Effect::SetModel(diagnostics.model),
             Effect::SetDiagnostics(Some(diagnostics)),
             Effect::RememberPrinter(mac),
             Effect::Notify(Toast::success("Connected.")),
@@ -186,16 +191,19 @@ pub fn canvas_dots(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::{Health, ToastKind};
+    use crate::state::{Battery, Health, ToastKind};
 
     fn diagnostics() -> Diagnostics {
         Diagnostics {
+            model: PrinterModel::NelkoP21,
             readiness: "Ready".to_owned(),
             health: Health::Ready,
             label: Some((14, 40)),
             paper: Some("Gapped".to_owned()),
-            battery_percent: 80,
-            charging: false,
+            battery: Some(Battery {
+                percent: 80,
+                charging: false,
+            }),
         }
     }
 
@@ -230,6 +238,7 @@ mod tests {
             effects,
             vec![
                 Effect::SetConnection(ConnectionState::Connected("aa".to_owned())),
+                Effect::SetModel(PrinterModel::NelkoP21),
                 Effect::SetDiagnostics(Some(diagnostics())),
                 Effect::RememberPrinter("aa".to_owned()),
                 Effect::Notify(Toast::success("Connected.")),
@@ -254,6 +263,25 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn a_connection_adopts_the_model_the_printer_answered_as() {
+        let d530 = Diagnostics {
+            model: PrinterModel::PhomemoD530Pro,
+            battery: None,
+            label: None,
+            paper: None,
+            ..diagnostics()
+        };
+        let effects = reduce(
+            &ConnectionState::Connecting("aa".to_owned()),
+            OpEvent::Connected {
+                mac: "aa".to_owned(),
+                diagnostics: d530,
+            },
+        );
+        assert!(effects.contains(&Effect::SetModel(PrinterModel::PhomemoD530Pro)));
     }
 
     #[test]

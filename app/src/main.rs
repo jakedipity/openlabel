@@ -21,7 +21,7 @@ use std::time::Duration;
 use base64::Engine;
 use dioxus::document;
 use dioxus::prelude::*;
-use openlabel_core::DeviceInfo;
+use openlabel_core::{DeviceInfo, PrinterModel};
 
 use logic::Effect;
 use screens::{
@@ -48,7 +48,7 @@ fn App() -> Element {
         let mut template_entries = state.templates;
         let mut media = state.media;
         printers::refresh(&state);
-        template_entries.set(templates::entries());
+        template_entries.set(templates::entries(*state.model.peek()));
         media.set(medium::all());
     });
 
@@ -131,6 +131,7 @@ fn use_app_state() -> AppState {
         scanning: use_signal(|| false),
         scan_ticks: use_signal(|| 0_u8),
         connection: use_signal(|| ConnectionState::Disconnected),
+        model: use_signal(PrinterModel::default),
         diagnostics: use_signal(|| None),
         preview: use_signal(|| None),
         bitmap: use_signal(|| None),
@@ -177,6 +178,10 @@ fn apply_effect(state: &AppState, effect: Effect) {
         Effect::SetConnection(connection) => {
             let mut signal = state.connection;
             signal.set(connection);
+        }
+        Effect::SetModel(model) => {
+            let mut signal = state.model;
+            signal.set(model);
         }
         Effect::RememberPrinter(mac) => {
             if let Err(error) = printers::remember(&mac) {
@@ -272,7 +277,10 @@ fn recompose_if_dirty(state: &AppState) {
     // Print raster: the fixed print-head frame, rendered off-thread.
     let svg = editor::compose_svg(&elements, editable);
     let font_dir = state.font_dir.peek().clone();
-    platform::start_render_svg(generation, svg, font_dir);
+    // The raster must land on the same grid the print job will declare, so both derive it
+    // from the connected model rather than each assuming a frame.
+    let target = state.model.peek().target_for((editable.w, editable.h));
+    platform::start_render_svg(generation, svg, target, font_dir);
 }
 
 fn file_name(path: &str) -> String {
